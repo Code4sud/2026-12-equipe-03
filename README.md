@@ -31,5 +31,8 @@ Si votre projet est un site sans serveur, il est publié automatiquement sur Git
 MIT — voir `LICENSE`.
 
 ## Init Commit
+
 Filip - Done
+Adrien - Done
+Yannis - Done
 Sylvain - Done
