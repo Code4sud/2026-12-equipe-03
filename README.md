@@ -33,3 +33,4 @@ MIT — voir `LICENSE`.
 ## Init Commit
 Filip - Done
 Adrien - Done
+Yannis - Done
