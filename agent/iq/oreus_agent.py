@@ -82,6 +82,36 @@ class OreusAgent:
             )
         self.timeout = timeout
         self.history = []
+        # The Inference API takes the EXPOSED model id in `model`
+        # (e.g. "hackathon-team-3.paiper-agent.1", from GET /models),
+        # not the raw agent UUID. Override with OREUS_MODEL_ID, otherwise
+        # it is discovered automatically on first call.
+        self._model_id = os.environ.get("OREUS_MODEL_ID")
+
+    def _resolve_model_id(self) -> str:
+        if self._model_id:
+            return self._model_id
+        try:
+            r = requests.get(BASE_URL + "/models",
+                             headers={"Authorization": "Bearer " + self.api_key},
+                             timeout=self.timeout)
+            if r.status_code == 200:
+                models = [m.get("id", "") for m in r.json().get("data", [])]
+                for m in models:
+                    if self.agent_id and self.agent_id in m:
+                        self._model_id = m
+                        return m
+                for m in models:
+                    if "paiper-agent" in m.lower():
+                        self._model_id = m
+                        return m
+                if models:
+                    self._model_id = models[0]
+                    return models[0]
+        except requests.RequestException:
+            pass
+        self._model_id = self.agent_id  # fallback: raw id
+        return self._model_id
 
     # ---------------- public API ----------------
 
@@ -123,7 +153,7 @@ class OreusAgent:
             "Content-Type": "application/json",
         }
         body = {
-            "model": self.agent_id,
+            "model": self._resolve_model_id(),
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_message},
