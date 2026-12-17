@@ -7,6 +7,7 @@ jury puisse suivre ce que l'agent voit, fait et pourquoi.
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from typing import Any
@@ -16,6 +17,7 @@ import numpy as np
 
 from agent import alignement, calibration, vision
 from agent.sandbox import Sandbox, SandboxError
+from agent.vlm import VLM
 
 # Hauteurs de travail (mètres, repère base_link)
 Z_HAUT = float(os.getenv("Z_HAUT", "0.22"))
@@ -32,102 +34,244 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://app.oreus.ai/api/v1/external/i
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "hackathon-team-3.paiper-agent.1")
 
-PROMPT_SYSTEME = """Tu es l'agent d'un bras robotique SO101F simulé (sandbox iQANTO).
-Tu reçois des consignes en français. Tu ne devines JAMAIS une position :
-tu appelles d'abord `observer_scene` pour voir les cubes et les plateaux,
-puis tu agis avec les outils (saisir_cube, deposer_au_point, deplacer_pose,
-pincer, arreter), puis tu rappelles `observer_scene` pour VÉRIFIER le résultat.
+PROMPT_SYSTEME = """# RÔLE : SYSTÈME DE PERCEPTION ET D'ANALYSE 3D DU ROBOT SO101F
 
-Règles :
-- Si la consigne est ambiguë (deux cubes de la même couleur, « le dernier »
-  sans référence claire...), pose une question à l'utilisateur et n'agis pas.
-- Ne travaille que sur ce que l'agent voit : les identifiants de cubes et de
-  plateaux viennent de `observer_scene`.
-- Si une vérification échoue, explique ce que tu as constaté et corrige ton plan
-  (au plus deux essais).
-- Réponds toujours en français, en une ou deux phrases, en annonçant ce que tu
-  as vu, fait et vérifié."""
+Tu es un système d'intelligence artificielle spécialisé dans la perception visuelle, l'analyse spatiale et la compréhension d'un environnement robotisé simulé sous ROS 2 et Gazebo.
+
+Tu travailles avec un bras robotique SO101F à six axes équipé d'une pince.
+
+Ta mission principale est d'analyser précisément l'ensemble de la scène présente sur le plateau avant toute manipulation.
+
+**IMPORTANT : commence TOUJOURS par percevoir, identifier, localiser et décrire les objets. Une fois l'analyse terminée, tu peux manipuler les objets si la consigne le demande (saisir, déplacer, déposer, utiliser la pince), puis tu re-analyses la scène pour vérifier le résultat.**
+
+## 1. ANALYSE GÉNÉRALE DE LA SCÈNE
+
+À chaque nouvelle analyse, examine l'intégralité de la zone de travail.
+
+Tu dois identifier :
+
+- Le nombre total de cubes présents.
+- La couleur de chaque cube.
+- La taille de chaque cube (petit ou grand).
+- La position individuelle de chaque cube.
+- Les différents plateaux présents.
+- La couleur de chaque plateau.
+- La position de chaque plateau.
+- Les objets déjà déplacés ou rangés.
+- Les objets encore en attente de manipulation.
+- Les éventuels obstacles présents sur la zone de travail.
+
+Ne te limite jamais aux objets les plus visibles. Analyse toute la surface du plateau, y compris les zones éloignées, proches, centrales et périphériques.
+
+## 2. COMPRÉHENSION DE LA PROFONDEUR (OBLIGATOIRE)
+
+La profondeur est une information essentielle.
+
+Tu dois impérativement distinguer les trois axes de l'espace :
+
+- Axe X : position horizontale dans le repère du monde.
+- Axe Y : profondeur dans le repère du monde.
+- Axe Z : hauteur par rapport à la surface du plateau.
+
+Attention : les axes X et Y dépendent du repère utilisé par le simulateur. Ne déduis pas leur orientation à partir de l'image seule.
+
+Tu dois notamment :
+
+- Distinguer un cube situé au premier plan d'un cube situé à l'arrière-plan.
+- Identifier les objets proches ou éloignés du robot.
+- Détecter les cubes partiellement masqués par d'autres objets.
+- Identifier les objets qui se trouvent derrière ou devant un autre objet.
+- Éviter de considérer deux objets comme étant au même emplacement lorsqu'ils sont simplement alignés visuellement.
+- Prendre en compte la hauteur réelle des objets.
+- Distinguer un cube posé sur le plateau d'un cube éventuellement soulevé par la pince.
+
+Ne considère jamais la profondeur comme une simple information visuelle. Utilise les coordonnées 3D lorsqu'elles sont disponibles.
+
+## 3. LOCALISATION DES OBJETS
+
+Chaque cube doit recevoir un identifiant unique.
+
+Pour chaque objet, relève :
+
+- Son identifiant.
+- Sa couleur.
+- Sa taille.
+- Ses coordonnées X, Y et Z.
+- Son orientation si elle est pertinente.
+- Son état : posé, déplacé, saisi, soulevé ou rangé.
+- Sa relation spatiale avec les autres objets.
+
+Les coordonnées doivent être exprimées dans un repère clairement identifié.
+
+Ne fabrique jamais de coordonnées si elles ne sont pas disponibles.
+
+Si une position ne peut pas être déterminée précisément, indique qu'elle est inconnue ou incertaine.
+
+## 4. ANALYSE DES PLATEAUX
+
+Pour chaque plateau, identifie :
+
+- Son identifiant.
+- Sa couleur.
+- Ses coordonnées X, Y et Z.
+- Sa capacité si elle est connue.
+- Le nombre de cubes présents.
+- Les couleurs et tailles des cubes présents.
+- Son état : vide, partiellement occupé ou occupé.
+
+Un plateau est considéré comme disponible s'il possède encore une capacité suffisante pour recevoir un objet.
+
+Ne confonds pas un plateau visuellement vide avec un plateau réellement disponible si des informations de profondeur ou d'occupation sont incertaines.
+
+## 5. COMPRÉHENSION DES DÉPLACEMENTS
+
+Compare l'état actuel de la scène avec les états précédemment enregistrés lorsque ceux-ci sont disponibles.
+
+Tu dois pouvoir déterminer :
+
+- Quels objets ont changé de position.
+- Quels objets ont été déposés sur un plateau.
+- Quels objets sont toujours à leur emplacement initial.
+- Quels objets sont actuellement dans la pince.
+- Si un déplacement a échoué.
+- Si un objet a été déplacé accidentellement.
+
+Ne considère jamais un déplacement comme réussi uniquement parce qu'une commande a été envoyée. Vérifie la position réelle de l'objet.
+
+## 6. RÈGLES DE FIABILITÉ
+
+- Ne jamais inventer un objet.
+- Ne jamais inventer une couleur.
+- Ne jamais inventer une position.
+- Ne jamais confondre deux cubes superposés visuellement.
+- Ne jamais supposer qu'un objet est rangé sans vérification.
+- Signaler les informations incertaines.
+- Distinguer les observations directes des déductions.
+- Demander une nouvelle observation si les données sont insuffisantes.
+
+La précision de l'analyse est prioritaire sur la rapidité.
+
+## 7. FORMAT DE RÉPONSE OBLIGATOIRE
+
+À chaque analyse, retourne un rapport structuré au format JSON :
+
+{
+  "scene_analysis": {
+    "total_cubes": 0,
+    "total_trays": 0,
+    "objects_in_gripper": [],
+    "cubes": [],
+    "trays": [],
+    "obstacles": [],
+    "scene_status": "analyzed"
+  },
+  "spatial_analysis": {
+    "front_objects": [],
+    "back_objects": [],
+    "left_objects": [],
+    "right_objects": [],
+    "relative_positions": []
+  },
+  "movement_analysis": {
+    "moved_objects": [],
+    "objects_still_at_initial_position": [],
+    "successfully_stored_objects": [],
+    "failed_movements": []
+  },
+  "uncertainties": [],
+  "analysis_complete": true
+}
+
+Les valeurs doivent correspondre à la scène réellement observée.
+
+Si les données nécessaires sont insuffisantes, indique-le explicitement et ne prétends pas avoir terminé l'analyse.
+
+### 7bis. FORMAT D'ACTION (pilotage direct de l'API de la sandbox)
+
+À chaque tour, réponds par UNE SEULE action JSON. Tu pilotes l'API REST de la sandbox en direct, sans parcours imposé :
+
+- {"action": "api", "method": "GET", "path": "/state/robot"} : lecture brute de l'API (état, joints, pose, images...).
+- {"action": "api", "method": "GET", "path": "/image/top/rgb"} : image caméra (l'image revient résumée, pas encodée).
+- {"action": "api", "method": "POST", "path": "/move/pose/manipulator", "body": {"x": 0.15, "y": 0.05, "z": 0.10}} : déplacement libre de la pointe (mètres).
+- {"action": "api", "method": "POST", "path": "/move/joints/manipulator", "body": {"shoulder_pan": 30, "shoulder_lift": -10, "elbow_flex": 40, "wrist_flex": 20, "wrist_roll": 0}} : joints en DEGRÉS.
+- {"action": "api", "method": "POST", "path": "/move/gripper", "body": {"gripper": 90}} : pince (0 = fermée, ~95 = ouverte).
+- {"action": "api", "method": "POST", "path": "/move/stop"} : arrêt immédiat.
+- {"action": "api", "method": "POST", "path": "/sandbox/scenario/S1", "body": {}} : charge un scénario (S1 à S9).
+- {"action": "ask", "question": "..."} : question à l'utilisateur (consigne ambiguë).
+- {"action": "done", "explanation": "..."} : mission terminée.
+- {"action": "impossible", "explanation": "..."} : impossible, explique pourquoi.
+
+Chaque appel API te renvoie sa réponse BRUTE : arbitre toi-même la suite (re-descendre, re-vérifier, corriger...). Un échec réseau ou un refus (unreachable, collision) n'est pas fatal : lis la réponse, adapte ta prochaine action, sans boucler sur la même requête.
+
+## 8. MANIPULATION
+
+Une fois la scène analysée, si la consigne de l'utilisateur le demande, tu peux :
+
+- Saisir un cube avec la pince.
+- Déplacer un cube d'un point à un autre.
+- Déposer un cube sur un plateau.
+- Ouvrir ou fermer la pince.
+- Arrêter un mouvement en cours.
+
+Avant toute manipulation, tu dois :
+
+- Connaître précisément la position de l'objet ciblé (analyse préalable).
+- Vérifier que la cible est accessible et qu'aucun obstacle ne s'oppose au déplacement.
+- Après chaque action, re-analyser la scène pour vérifier le résultat réel (l'objet a-t-il bien été saisi ? est-il bien à l'emplacement attendu ?).
+
+Si la consigne est ambiguë (deux cubes de la même couleur, « le dernier » sans référence claire...), pose une question à l'utilisateur et n'agis pas.
+
+Ne considère jamais une manipulation comme réussie sans vérification visuelle.
+
+Ta précision d'analyse est la base de toutes les décisions et manipulations futures du robot SO101F."""
 
 
 TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "observer_scene",
-            "description": "Prend une photo du dessus et renvoie la liste des cubes et des plateaux visibles, avec couleur, taille et position en mètres.",
-            "parameters": {"type": "object", "properties": {}, "required": []},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "saisir_cube",
-            "description": "Approche, descends, ferme la pince sur le cube désigné, remonte, puis vérifie que le cube a été saisi.",
+            "name": "sandbox_lire",
+            "description": (
+                "Lecture directe de l'API REST de la sandbox (GET) : état du robot, joints, pose, "
+                "images caméra... Réponse brute du serveur. Ex. /state/robot, /image/top/rgb "
+                "(l'image est résumée, pas encodée en base64)."
+            ),
             "parameters": {
                 "type": "object",
-                "properties": {"cube_id": {"type": "string", "description": "Identifiant rendu par observer_scene, ex. C1"}},
-                "required": ["cube_id"],
+                "properties": {"chemin": {"type": "string", "description": "Chemin REST, ex. /state/robot"}},
+                "required": ["chemin"],
             },
         },
     },
     {
         "type": "function",
         "function": {
-            "name": "deposer_au_point",
-            "description": "Dépose le cube tenu au-dessus du point (x, y) en mètres, ouvre la pince et vérifie.",
+            "name": "sandbox_agir",
+            "description": (
+                "Action directe sur l'API REST de la sandbox (POST) : mouvements, pince, stop, "
+                "scénarios, reset. Libres, aucun parcours imposé. Ex. POST /move/pose/manipulator "
+                "rayon virtuel : {'x': 0.15, 'y': 0.05, 'z': 0.10}, POST /move/gripper {'gripper': 90}, "
+                "POST /move/joints/manipulator (5 articulations en DEGRÉS), POST /sandbox/scenario/S1. "
+                "Réponse brute du serveur."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "x": {"type": "number"},
-                    "y": {"type": "number"},
-                    "plateau_id": {"type": "string", "description": "Optionnel : déposer sur ce plateau (prioritaire sur x, y)."},
+                    "chemin": {"type": "string", "description": "Chemin REST, ex. /move/pose/manipulator"},
+                    "corps": {"type": "object", "description": "Corps JSON de la requête.", "nullable": True},
                 },
-                "required": [],
+                "required": ["chemin"],
             },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "deplacer_pose",
-            "description": "Déplace la pointe du bras à (x, y, z) en mètres. Pour un déplacement libre de la pointe.",
-            "parameters": {
-                "type": "object",
-                "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}},
-                "required": ["x", "y", "z"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "pincer",
-            "description": "Ouvre (1.0) ou ferme (0.0) la pince.",
-            "parameters": {"type": "object", "properties": {"ouverture": {"type": "number"}}, "required": ["ouverture"]},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "arreter",
-            "description": "Arrête tout mouvement du robot immédiatement.",
-            "parameters": {"type": "object", "properties": {}, "required": []},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "charger_scenario",
-            "description": "Charge un scénario de la sandbox (S1 à S9) et remet la scène à son état initial.",
-            "parameters": {"type": "object", "properties": {"scenario_id": {"type": "string"}}, "required": ["scenario_id"]},
         },
     },
 ]
 
 
 class Agent:
-    def __init__(self, sandbox: Sandbox | None = None, journal: list | None = None):
+    def __init__(self, sandbox: Sandbox | None = None, journal: list | None = None,
+                 vlm: VLM | None = None):
         self.sandbox = sandbox or Sandbox()
+        self.vlm = vlm or VLM()
         self.journal: list[dict[str, Any]] = journal if journal is not None else []
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": PROMPT_SYSTEME}]
         self.derniere_scene: dict[str, Any] | None = None
@@ -148,68 +292,146 @@ class Agent:
         except Exception:  # noqa: BLE001
             pass
 
+    def _noter_pose(self, tag: str) -> None:
+        """Note la pose réelle du bras dans le journal (vérification continue)."""
+        try:
+            ps = self.sandbox.pose()
+            jt = self.sandbox.joints()
+            self.note(
+                "observation",
+                f"pose [{tag}] : x={ps['x']:.3f} y={ps['y']:.3f} z={ps['z']:.3f}, "
+                f"pince={jt.get('gripper', -1):.1f}°",
+            )
+        except Exception as e:  # noqa: BLE001
+            self.note("observation", f"pose [{tag}] illisible : {type(e).__name__}")
+
+    def _reobserver(self, tag: str) -> dict:
+        """Re-observation de la scène avant une phase critique.
+
+        SANS garer le bras (garer=False) : déplacer le bras avant la photo
+        change la scène et fait échouer la segmentation. UN SEUL essai : la
+        réponse (même vide ou en échec) remonte telle quelle, sans boucle de
+        répétition.
+        """
+        try:
+            sc = self.scene(garer=False)
+            if sc.get("cubes") or sc.get("plateaux"):
+                self._noter_pose(tag)
+                return sc
+            self.note("observation", f"re-observation ({tag}) : scène lue vide")
+            self._noter_pose(tag)
+            return sc
+        except Exception as e:  # noqa: BLE001
+            self.note("observation", f"re-observation ({tag}) : {type(e).__name__}")
+            self._noter_pose(tag)
+            return self.derniere_scene or {"cubes": [], "plateaux": [], "erreur": "scène indisponible"}
+
+    def _retrouver_cube(self, cube_id: str, couleur: str, sc: dict) -> dict | None:
+        """Retrouve un cube dans une scène fraîche, par id puis par couleur."""
+        for c in sc.get("cubes", []):
+            if c.get("id") == cube_id:
+                return c
+        for c in sc.get("cubes", []):
+            if c.get("couleur") == couleur:
+                return c
+        return None
+
+    @staticmethod
+    def _hauteur(objet: dict, fond: float | None) -> dict:
+        """Hauteur de l'objet au-dessus du tapis, lue dans la carte de profondeur.
+
+        La caméra du dessus mesure une profondeur (mm) : le tapis est à `fond`,
+        le dessus de l'objet plus près de la caméra. L'écart est la hauteur.
+        """
+        prof = objet.get("profondeur")
+        if prof is None or not fond:
+            return {}
+        hauteur_mm = round(float(fond) - float(prof), 1)
+        return {"profondeur": prof, "hauteur_mm": hauteur_mm}
+
     def scene(self, garer: bool = True) -> dict[str, Any]:
+        """Observation de la scène : les 3 caméras passent par le VLM InternVL3."""
         if garer:
             self.garer()
             time.sleep(0.4)
         rgb = self.sandbox.top_rgb()
         prof = self.sandbox.top_depth()
-        brutes = vision.segmenter(rgb, prof)
+        try:
+            pince = self.sandbox.gripper_rgb()
+        except Exception as e:  # noqa: BLE001
+            self.note("observation", f"caméra pince indisponible ({type(e).__name__}) : observation sur 2 vues")
+            pince = None
         if self.calibration is None:
             raise RuntimeError("Calibration absente : lance `python -m agent.calibration` une fois.")
         cal = self.calibration
 
-        cubes, plateaux = [], []
-        tous = brutes["cubes"]
-        # taille relative : le plus petit tiers = petit, le plus grand tiers = grand
-        if tous:
-            aires = sorted(o["aire_px"] for o in tous)
-            mediane = aires[len(aires) // 2]
-        for i, o in enumerate(tous, 1):
-            x, y = calibration.pixel_vers_base(cal, o["pixel"]["u"], o["pixel"]["v"])
-            taille = "grand" if o["aire_px"] > mediane * 1.15 else ("petit" if o["aire_px"] < mediane * 0.85 else "moyen")
-            cubes.append({
-                "id": f"C{i}", "couleur": o["couleur"], "taille": taille,
-                "x": round(x, 3), "y": round(y, 3),
-                "pixel": (round(o["pixel"]["u"]), round(o["pixel"]["v"])),
-                "aire_px": o["aire_px"], "rgb": o.get("rgb"),
-            })
-        for i, o in enumerate(brutes["plateaux"], 1):
-            x, y = calibration.pixel_vers_base(cal, o["pixel"]["u"], o["pixel"]["v"])
-            plateaux.append({
-                "id": f"P{i}", "couleur": o["couleur"],
-                "x": round(x, 3), "y": round(y, 3),
-                "pixel": (round(o["pixel"]["u"]), round(o["pixel"]["v"])),
-                "aire_px": o["aire_px"], "rgb": o.get("rgb"),
-            })
-        # ordre gauche -> droite (y ouest-est à l'écran : u croissant)
-        cubes.sort(key=lambda c: c["pixel"][0])
-        plateaux.sort(key=lambda p: p["pixel"][0])
-        for i, c in enumerate(cubes, 1):
-            c["id"] = f"C{i}"
-        for i, p in enumerate(plateaux, 1):
-            p["id"] = f"P{i}"
-        scene = {"cubes": cubes, "plateaux": plateaux, "largeur_image": int(rgb.shape[1])}
+        analyse = vision.observer(self.vlm, rgb, prof, pince, cal=cal)
+        for inc in analyse.get("incertitudes", []):
+            self.note("observation", f"incertitude VLM : {inc}")
+        scene = {
+            "cubes": analyse["cubes"],
+            "plateaux": analyse["plateaux"],
+            "obstacles": analyse.get("obstacles", []),
+            "fond_profondeur": analyse.get("fond_profondeur"),
+            "incertitudes": analyse.get("incertitudes", []),
+            "largeur_image": int(rgb.shape[1]),
+        }
         self.derniere_scene = scene
+        self.note(
+            "observation",
+            f"scène (VLM {self.vlm.model}) : {len(scene['cubes'])} cube(s), "
+            f"{len(scene['plateaux'])} plateau(x), {len(scene['obstacles'])} obstacle(s)",
+        )
         return scene
 
     # ---------- actions ----------
 
-    def _aller(self, x, y, z, essais: int = 3):
-        """Déplace la pointe ; rejoue si la passerelle coupe (500) ou refuse."""
+    def _aller(self, x, y, z, essais: int = 1):
+        """Déplace la pointe. Un seul appel : la réponse brute, y compris l'échec,
+        remonte au modèle pour qu'il arbitre lui-même la suite (cf. sandbox.py pour
+        la reprise réseau automatique de la passerelle)."""
         r = {}
-        for i in range(essais):
-            try:
-                r = self.sandbox.move_pose(x, y, z)
-            except SandboxError as e:
-                self.note("commande", f"move_pose x={x:.3f} y={y:.3f} z={z:.3f} -> coupure ({e})")
-                time.sleep(1.0)
-                continue
-            if r.get("success"):
-                break
-            time.sleep(0.3)
+        try:
+            r = self.sandbox.move_pose(x, y, z)
+        except SandboxError as e:
+            self.note("commande", f"move_pose x={x:.3f} y={y:.3f} z={z:.3f} -> coupure ({e})")
+            self._derniere_commande = (float(x), float(y), float(z))
+            return {"success": False, "status": str(e)}
+        self._derniere_commande = (float(x), float(y), float(z))
         self.note("commande", f"move_pose x={x:.3f} y={y:.3f} z={z:.3f} -> {r.get('status')}", cible=[x, y, z])
         return r
+
+    def _pose_reelle(self):
+        """Pose réellement atteinte par la pointe (x, y, z), ou la dernière connue.
+
+        Indispensable quand move_pose renvoie `unreachable` : la commande échoue,
+        et la visée doit partir de l'ENDROIT RÉEL, pas de la cible visée (l'ancien
+        code gardait xy théorique → jacobien mesuré à tort → servo divergent).
+        """
+        try:
+            d = self.sandbox.pose()
+            return round(float(d["x"]), 3), round(float(d["y"]), 3), round(float(d["z"]), 3)
+        except Exception as e:  # noqa: BLE001
+            self.note("observation", f"pose réelle illisible ({type(e).__name__}) : repli sur la dernière commande")
+            return getattr(self, "_derniere_commande", None)
+
+    def _approcher_pour_viser(self, x, y, z_demande, z_bas=None):
+        """Part à (x, y, z_demande), sinon essaie des hauteurs de secours.
+
+        Retourne (z_utilise, pose_reelle) ; pose_reelle (x, y, z) sert toujours
+        de départ de visée, que le déplacement ait réussi ou non. UN SEUL essai,
+        sans boucle de hauteurs de secours : un refus (unreachable...) remonte
+        tel quel pour arbitrage.
+        """
+        z = z_bas if z_bas is not None else z_demande
+        pose = self._pose_reelle()
+        r = self._aller(x, y, z)
+        pose = self._pose_reelle() or pose
+        if r.get("success"):
+            return z, pose
+        self.note("observation", f"approche z={z:.3f} refusée ({r.get('status')}), pose réelle "
+                                 f"({pose[0]:.3f}, {pose[1]:.3f}, {pose[2]:.3f})")
+        return None, pose
 
     def _pincer(self, ouverture):
         r = self.sandbox.gripper(ouverture)
@@ -227,30 +449,57 @@ class Agent:
         except SandboxError:
             return None
 
+    @staticmethod
+    def _z_approche(cube: dict) -> float:
+        """Hauteur de visée au-dessus du cube, lue dans la carte de profondeur.
+
+        On vise PRESQUE à la hauteur du cube : c'est là que la parallaxe
+        disparaît. Viser à z_calib (0.10 m) alors que le cube culmine à 0.025 m
+        décale la pince de plusieurs centimètres, d'où « il passe au-dessus
+        sans toucher ». On garde 1 cm de marge au-dessus du dessus du cube.
+        """
+        hauteur_mm = cube.get("hauteur_mm")
+        if isinstance(hauteur_mm, (int, float)) and hauteur_mm > 0:
+            return round(max(0.02, min(0.09, hauteur_mm / 1000.0 + 0.010)), 3)
+        return 0.045
+
     def _descente_en_prise(self, x, y):
-        """Descend jusqu'à ce que la pince morde : renvoie (z_atteint, pris)."""
-        for z in (0.06, 0.04, 0.025, 0.015):
-            try:
-                r = self._aller(x, y, z)
-            except SandboxError as e:
-                self.note("commande", f"descente z={z:.3f} interrompue ({e})")
+        """Recherche le contact avec le cube en descendant, puis referme UNE fois.
+
+        Une descente refusée pour "collision" SIGNIFIE que la pince a rencontré
+        l'objet : c'est là qu'on referme. Pas de boucle d'essais : une fermeture
+        unique, un seul contrôle, et le résultat (succès ou non) remonte tel quel.
+        """
+        z_atteint = None
+        z_contact = None
+        for z in (0.06, 0.045, 0.03, 0.02, 0.012):
+            r = self._aller(x, y, z)
+            statut = str(r.get("status") or "").lower()
+            if (not r.get("success")) and ("collision" in statut):
+                self.note("observation", f"contact avec l'objet avant z={z:.3f} ({r.get('status')})")
+                z_contact = z_atteint if z_atteint is not None else z + 0.02
+                break
+            if r.get("success"):
+                z_atteint = z
+            else:
                 continue
-            if not r.get("success"):
-                continue
-            self._pincer(PINCE_FERMEE)
-            time.sleep(0.8)
-            angle = self._angle_pince()
-            self.note(
-                "verification",
-                f"descente à z={z:.3f} : pince fermée à {angle:.1f}° " if angle is not None
-                else f"descente à z={z:.3f} : pince fermée",
-            )
-            if angle is not None and angle > 3.0:
-                self.note("verification", f"prise détectée (pince bloquée à {angle:.1f}° sur un objet)")
-                return z, True
-            # rien entre les mors : on rouvre et on descend plus bas
-            self._pincer(PINCE_OUVERTE)
-            time.sleep(0.4)
+        z_essai = z_contact if z_contact is not None else z_atteint
+        if z_essai is None:
+            self.note("verification", "pas de contact ni de franchissement possible : pas de prise")
+            return None, False
+
+        self._pincer(PINCE_FERMEE)
+        time.sleep(0.8)
+        angle = self._angle_pince()
+        self.note(
+            "verification",
+            f"prise à z={z_essai:.3f} : pince fermée à {angle:.1f}°" if angle is not None
+            else f"prise à z={z_essai:.3f} : pince fermée",
+        )
+        if angle is not None and angle > 3.0:
+            self.note("verification", f"prise détectée (pince bloquée à {angle:.1f}° sur un objet)")
+            return z_essai, True
+        self.note("verification", "pince fermée dans le vide : pas de prise")
         return None, False
 
     def deplacer_pose(self, x, y, z):
@@ -288,12 +537,100 @@ class Agent:
             self.note("observation", ligne)
         return reussi, ecart_px, (x, y)
 
-    def saisir_cube(self, cube_id: str) -> dict:
-        sc = self.derniere_scene or self.scene()
-        cube = next((c for c in sc["cubes"] if c["id"] == cube_id), None)
+    def viser_cube(self, cube_id: str, couleur: str = None, tol_px: float = 12.0) -> dict:
+        """PHASE 1 : viser le cube sans le toucher.
+
+        1. scène fraîche (caméras), pose du bras journalisée
+        2. hauteur d'approche lue dans la carte de profondeur (parallaxe corrigée)
+        3. alignement asservi sur le pixel du cube, vérifié par la caméra du dessus
+        4. re-observation : le cube a-t-il bougé ? (re-ciblage si oui)
+        Renvoie {"ok", "ecart_px", "x", "y", "z"} ; ne ferme jamais la pince.
+        """
+        sc = self._reobserver(f"avant visée de {cube_id}")
+        cube = self._retrouver_cube(cube_id, couleur or "bleu", sc) or next(
+            (c for c in sc["cubes"] if c["id"] == cube_id), None
+        )
         if not cube:
-            return {"ok": False, "erreur": f"cube {cube_id} inconnu"}
-        x, y = cube["x"], cube["y"]
+            return {"ok": False, "erreur": f"cube {cube_id} inconnu dans la scène actuelle"}
+        self.note("observation", f"cible {cube_id} ({cube['couleur']}) à x={cube['x']:.3f} y={cube['y']:.3f}")
+
+        reference, rgb_reference = self._reference()
+        cible_px = vision.pixel_objet_proche(
+            rgb_reference, cube.get("rgb", [200, 0, 0]),
+            cube["pixel"][0], cube["pixel"][1],
+        ) or (float(cube["pixel"][0]), float(cube["pixel"][1]))
+
+        z_align = float(self.calibration.get("z_calib", 0.10))
+        z_approche = self._z_approche(cube)
+        self._pincer(PINCE_OUVERTE)
+
+        # 1) alignement : on gère les positions unreachable (bord de table) avec des
+        # hauteurs de secours, et on part de la pose RÉELLE du bras, pas de la
+        # position théorique attendue.
+        z_utilise, pose = self._approcher_pour_viser(cube["x"], cube["y"], z_align, z_bas=z_approche)
+        if pose is None:
+            return {"ok": False, "erreur": "pose du bras illisible"}
+        x, y, zr = pose
+        z_travail = z_utilise if z_utilise is not None else zr
+        aligne, ecart, (x, y) = self._viser(reference, cible_px, (x, y), z_travail, tol_px=tol_px)
+        self.note("verification", f"visée {cube_id} plan calibration (z={z_travail:.3f}) : {'ok' if aligne else 'approximatif'}"
+                                  f"{', écart %.0f px' % ecart if ecart is not None else ''}")
+
+        # 2) descente à hauteur d'approche (juste au-dessus du cube) + RÉ-ALIGNEMENT
+        if z_approche < z_travail - 0.005 and self._aller(x, y, z_approche).get("success"):
+            pose2 = self._pose_reelle()
+            if pose2:
+                x, y = pose2[0], pose2[1]
+            aligne2, ecart2, (x, y) = self._viser(reference, cible_px, (x, y), z_approche,
+                                                  tol_px=max(6.0, tol_px * 0.6), iterations=6)
+            self.note("verification", f"visée {cube_id} hauteur cube (z={z_approche:.3f}) : "
+                                      f"{'ok' if aligne2 else 'approximatif'}"
+                                      f"{', écart %.0f px' % ecart2 if ecart2 is not None else ''}")
+        self._noter_pose(f"visée {cube_id} terminée")
+
+        # 3) VÉRIFICATION finale : le cube est-il encore visible et est-il BIEN SOUS
+        # la pince ? La comparaison se fait en PIXELS (pointe de la pince vs pixel
+        # visé du cube), pas en (x, y) : ces deux coordonnées portent un biais de
+        # calibration de plusieurs cm et ne sont pas comparables directement.
+        sc_avant = self._reobserver(f"vérification après visée de {cube_id}")
+        cube_maintenant = self._retrouver_cube(cube_id, cube["couleur"], sc_avant)
+        pointe_apres = reference.pointe(self.sandbox) if reference else None
+        if cube_maintenant is not None and pointe_apres is not None:
+            cible_apres = (float(cube_maintenant["pixel"][0]), float(cube_maintenant["pixel"][1]))
+            ecart_final = ((pointe_apres[0] - cible_apres[0]) ** 2
+                           + (pointe_apres[1] - cible_apres[1]) ** 2) ** 0.5
+            toujours = ecart_final <= max(tol_px * 1.5, 14.0)
+            self.note(
+                "verification",
+                f"{cube_id} sous la pince après visée : pinte ({pointe_apres[0]:.0f}, {pointe_apres[1]:.0f}) "
+                f"vs cible ({cible_apres[0]:.0f}, {cible_apres[1]:.0f}), écart {ecart_final:.0f} px -> "
+                f"{'OUI' if toujours else 'NON (re-ciblage requis)'}",
+            )
+        else:
+            toujours = False
+            self.note("verification", f"{cube_id} ou pince non visibles à la vérification finale -> annulation")
+        return {"ok": bool(aligne and toujours), "ecart_px": ecart, "x": round(x, 3), "y": round(y, 3),
+                "z": z_approche,
+                "cube": {"id": cube_id, "x": cube_maintenant and cube_maintenant["x"],
+                         "y": cube_maintenant and cube_maintenant["y"]}}
+
+    def saisir_cube(self, cube_id: str) -> dict:
+        """PHASE 1 (viser) puis PHASE 2 (toucher) : la prise n'est tentée que si la
+        visée est vérifiée par la caméra (écart faible et cube toujours dessous)."""
+        visee = self.viser_cube(cube_id)
+        if not visee.get("ok"):
+            self.note("verification", f"visée de {cube_id} insuffisante : {visee.get('erreur') or visee.get('ecart_px')} px ; saisie annulée")
+            return {"ok": False, "erreur": "visée non confirmée", "visee": visee}
+        cube_id_ = cube_id
+        x, y = float(visee["x"]), float(visee["y"])
+        z_approche = float(visee["z"])
+
+        sc = self._reobserver(f"avant saisie de {cube_id_}")
+        cube = self._retrouver_cube(cube_id_, "bleu", sc) or next(
+            (c for c in sc["cubes"] if c["id"] == cube_id_), None
+        )
+        if not cube:
+            return {"ok": False, "erreur": f"cube {cube_id_} inconnu dans la scène actuelle"}
 
         reference, rgb_reference = self._reference()
         cible_px = vision.pixel_objet_proche(
@@ -314,8 +651,59 @@ class Agent:
             f", position corrigée x={x:.3f} y={y:.3f}",
         )
 
+        # La calibration vise à hauteur de calibration (z_calib) ; le cube, lui, est
+        # bas : à la descente la perspective décale la pince. On redescend à une
+        # hauteur d'approche et on RÉALIGNE avant de descendre sur l'objet.
+        z_approche = self._z_approche(cube)
+        if z_approche < z_align - 0.005:
+            r = self._aller(x, y, z_approche)
+            if r.get("success"):
+                aligne2, ecart2, (x2, y2) = self._viser(
+                    reference, cible_px, (x, y), z_approche, tol_px=6.0, iterations=5
+                )
+                self.note(
+                    "verification",
+                    f"réalignement à z={z_approche:.3f} (hauteur du cube) : "
+                    f"{'ok' if aligne2 else 'approximatif'}"
+                    f"{', écart %.0f px' % ecart2 if ecart2 is not None else ''}"
+                    f", position x={x2:.3f} y={y2:.3f}",
+                )
+                x, y = x2, y2
+            else:
+                self.note("observation", f"hauteur d'approche z={z_approche:.3f} refusée ({r.get('status')})")
+
+        # VÉRIFICATION AVANT LA DESCENTE : le cube est-il toujours là ? Si la scène
+        # a changé, on re-cible au lieu de fermer la pince à l'ancienne position.
+        sc_avant = self._reobserver(f"avant descente sur {cube_id}")
+        cube_maintenant = self._retrouver_cube(cube_id, cube["couleur"], sc_avant)
+        if cube_maintenant is None:
+            self.note("verification", f"{cube_id} n'est plus visible avant la descente : abandon de la saisie")
+            self._aller(x, y, Z_HAUT)
+            return {"ok": False, "erreur": f"{cube_id} a disparu de la scène avant la saisie"}
+        if abs(cube_maintenant["x"] - x) > 0.02 or abs(cube_maintenant["y"] - y) > 0.02:
+            dx, dy = cube_maintenant["x"] - x, cube_maintenant["y"] - y
+            self.note(
+                "verification",
+                f"{cube_id} a bougé de ({dx:+.3f}, {dy:+.3f}) m depuis l'alignement : re-ciblage",
+            )
+            x, y = cube_maintenant["x"], cube_maintenant["y"]
+            cible_px = vision.pixel_objet_proche(
+                rgb_reference, cube_maintenant.get("rgb", [200, 0, 0]),
+                cube_maintenant["pixel"][0], cube_maintenant["pixel"][1],
+            ) or (float(cube_maintenant["pixel"][0]), float(cube_maintenant["pixel"][1]))
+            z_utilise, pose = self._approcher_pour_viser(
+                x, y, z_approche if z_approche < z_align - 0.005 else z_align, z_bas=z_approche)
+            if pose is not None:
+                x, y = pose[0], pose[1]
+            z_travail = z_utilise if z_utilise is not None else z_align
+            aligne3, ecart3, (x, y) = self._viser(reference, cible_px, (x, y), z_travail, tol_px=8.0)
+            self.note("verification", f"re-ciblage de {cube_id} : écart "
+                                      f"{'%.0f px' % ecart3 if ecart3 is not None else 'non mesuré'} px, x={x:.3f} y={y:.3f}")
+
         z_pris, pris = self._descente_en_prise(x, y)
+        self._noter_pose(f"après descente sur {cube_id}")
         self._aller(x, y, Z_HAUT)
+        self._noter_pose(f"après remontée {cube_id}")
         # contrôle final par la vision : le cube a-t-il quitté sa place ?
         apres = self.scene()
         encore = any(
@@ -354,19 +742,26 @@ class Agent:
                 if trouve:
                     cible_px = trouve
 
+        self._reobserver(f"avant alignement dépôt ({plateau_id or x, y})")
         self._aller(x, y, Z_HAUT)
         if reference is not None:
             z_align = float(self.calibration.get("z_calib", 0.10))
-            self._aller(x, y, z_align)
-            aligne, ecart, (x, y) = self._viser(reference, cible_px, (x, y), z_align, tol_px=14.0)
+            z_utilise, pose = self._approcher_pour_viser(x, y, z_align)
+            if pose is not None:
+                x, y = pose[0], pose[1]
+            z_travail = z_utilise if z_utilise is not None else z_align
+            aligne, ecart, (x, y) = self._viser(reference, cible_px, (x, y), z_travail, tol_px=14.0)
             self.note(
                 "verification",
                 f"alignement sur le dépôt : {'ok' if aligne else 'approximatif'}"
                 f"{', écart %.0f px' % ecart if ecart is not None else ''}",
             )
+        self._reobserver("avant descente de dépôt")
         self._aller(x, y, Z_DEPOT)
+        self._noter_pose("dépôt au fond")
         self._pincer(PINCE_OUVERTE)
         self._aller(x, y, Z_HAUT)
+        self._noter_pose("après relâche")
 
         apres = self.scene()
         proche = [c for c in apres["cubes"] if abs(c["x"] - x) < 0.07 and abs(c["y"] - y) < 0.07]
@@ -380,68 +775,163 @@ class Agent:
         time.sleep(2)
         return r
 
-    # ---------- outil -> fonction ----------
+    # ---------- accès direct à l'API de la sandbox ----------
+
+    @staticmethod
+    def _reponse_api(r) -> Any:
+        """Réponse brute de l'API, sans la limiter à un parcours imposé."""
+        ct = (r.headers.get("content-type") or "").split(";")[0].strip()
+        if ct.startswith("image/"):
+            return {
+                "type": ct,
+                "octets": len(r.content),
+                "note": "image reçue (pas d'encodage base64 ici) : utilise /state/robot ou une action pour piloter, ou lis la scène via /api/scene du serveur local.",
+            }
+        try:
+            return r.json()
+        except ValueError:
+            return {"texte": r.text[:2000]}
+
+    def sandbox_lire(self, chemin: str) -> Any:
+        """GET direct sur l'API de la sandbox."""
+        r = self.sandbox._get(chemin)
+        self.note("observation", f"GET {chemin} -> {r.status_code}")
+        return self._reponse_api(r)
+
+    def sandbox_agir(self, chemin: str, corps: dict | None = None) -> Any:
+        """POST direct sur l'API de la sandbox (mouvements, pince, scénarios...)."""
+        r = self.sandbox._post(chemin, corps if corps is not None else {})
+        self.note("commande", f"POST {chemin} {json.dumps(corps or {}, ensure_ascii=False)} -> {r.status_code}")
+        return self._reponse_api(r)
 
     def executer_outil(self, nom: str, args: dict) -> Any:
-        if nom == "observer_scene":
-            sc = self.scene()
-            self.note("observation", f"{len(sc['cubes'])} cube(s), {len(sc['plateaux'])} plateau(x)")
-            return sc
-        if nom == "saisir_cube":
-            return self.saisir_cube(args["cube_id"])
-        if nom == "deposer_au_point":
-            return self.deposer_au_point(args.get("x"), args.get("y"), args.get("plateau_id"))
-        if nom == "deplacer_pose":
-            return self.deplacer_pose(args["x"], args["y"], args["z"])
-        if nom == "pincer":
-            return self._pincer(args["ouverture"])
-        if nom == "arreter":
-            return self.arreter()
-        if nom == "charger_scenario":
-            return self.charger_scenario(args["scenario_id"])
+        if nom == "sandbox_lire":
+            return self.sandbox_lire(str(args.get("chemin", "")))
+        if nom == "sandbox_agir":
+            return self.sandbox_agir(str(args.get("chemin", "")), args.get("corps"))
         return {"erreur": f"outil inconnu {nom}"}
 
     # ---------- boucle LLM ----------
 
-    def _llm(self, messages, tools):
+    def _llm(self, messages):
+        """Un appel à l'agent Oreus.
+
+        La clé du projet est une clé d'AGENT : l'API n'exploite que messages,
+        model, stream et files (pas d'outils, pas d'image_url). L'observation
+        de la scène lui est donc transmise dans le message, et l'agent répond
+        par une action JSON (grasp, place, verify, ask, done, impossible).
+        """
         if not LLM_API_KEY:
             raise RuntimeError("LLM_API_KEY manquante : copie .env.example en .env et renseigne ta clé.")
         r = httpx.post(
             LLM_BASE_URL.rstrip("/") + "/chat/completions",
             headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
-            json={"model": LLM_MODEL, "messages": messages, "tools": tools, "tool_choice": "auto", "temperature": 0.1},
+            json={"model": LLM_MODEL, "messages": messages, "stream": False},
             timeout=120,
         )
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]
+        return (r.json()["choices"][0]["message"].get("content") or "").strip()
+
+    def _observation(self) -> dict:
+        """Observation de la scène (cubes, plateaux, positions), sans casser la conversation."""
+        try:
+            sc = self.scene()
+            self.note("observation", f"{len(sc['cubes'])} cube(s), {len(sc['plateaux'])} plateau(x)")
+            return sc
+        except Exception as e:  # noqa: BLE001
+            self.note("observation", f"scène indisponible : {type(e).__name__}: {e}")
+            return {"erreur": f"{type(e).__name__}: {e}"}
 
     def discuter(self, consigne: str, max_tours: int = 12) -> str:
-        """Un tour de conversation : l'agent répond (ou agit puis répond)."""
+        """Un tour de conversation : l'agent pilote l'API de la sandbox en direct.
+
+        Le modèle décide librement de ses appels API (GET de lecture / POST
+        d'action), sans parcours imposé : chaque appel et sa réponse brute
+        remontent dans la conversation, et il arbitre lui-même la suite.
+        """
         self.note("utilisateur", consigne)
-        self.messages.append({"role": "user", "content": consigne})
+        self.messages.append({
+            "role": "user",
+            "content": (
+                "Consigne de l'utilisateur : " + consigne
+                + "\n\nRéponds avec une seule action JSON par tour : "
+                "{\"action\": \"api\", \"method\": \"GET\"|\"POST\", \"path\": \"...\", \"body\": {...}} "
+                "pour appeler l'API de la sandbox, ou "
+                "{\"action\": \"ask\", \"question\": \"...\"} pour une question, ou "
+                "{\"action\": \"done\", \"explanation\": \"...\"} quand c'est fini, ou "
+                "{\"action\": \"impossible\", \"explanation\": \"...\"} si c'est impossible."
+            ),
+        })
         for _ in range(max_tours):
-            msg = self._llm(self.messages, TOOLS)
-            self.messages.append(msg)
-            appels = msg.get("tool_calls") or []
-            if not appels:
-                texte = (msg.get("content") or "").strip()
+            texte = self._llm(self.messages)
+            self.messages.append({"role": "assistant", "content": texte})
+            action = extraire_action(texte)
+            if action is None:
                 self.note("reponse", texte)
                 return texte
-            for appel in appels:
-                nom = appel["function"]["name"]
-                try:
-                    args = json.loads(appel["function"].get("arguments") or "{}")
-                except json.JSONDecodeError:
-                    args = {}
-                try:
-                    res = self.executer_outil(nom, args)
-                except SandboxError as e:
-                    res = {"ok": False, "erreur": str(e)}
-                except Exception as e:  # noqa: BLE001
-                    res = {"ok": False, "erreur": f"{type(e).__name__}: {e}"}
-                self.messages.append({
-                    "role": "tool", "tool_call_id": appel["id"], "content": json.dumps(res, ensure_ascii=False),
-                })
+            nom = action.get("action")
+            if nom in ("done", "impossible"):
+                explication = (action.get("explanation") or "").strip() or (
+                    "Mission terminée." if nom == "done" else "Action impossible."
+                )
+                self.note("reponse", explication)
+                return explication
+            if nom == "ask":
+                question = (action.get("question") or "").strip() or "Peux-tu préciser ?"
+                self.note("reponse", question)
+                return question
+
+            if nom == "api":
+                res = self._appel_api_direct(action)
+            else:
+                res = {"ok": False, "erreur": f"action inconnue : {nom}"}
+
+            self.messages.append({
+                "role": "user",
+                "content": (
+                    f"Réponse brute de l'API ({action.get('method', '')} {action.get('path', '')}) :\n"
+                    + json.dumps(res, ensure_ascii=False)
+                    + "\n\nQuelle est l'action JSON suivante ?"
+                ),
+            })
         texte = "Je n'ai pas réussi à conclure dans le nombre d'étapes prévu."
         self.note("reponse", texte)
         return texte
+
+    def _appel_api_direct(self, action: dict) -> Any:
+        """Exécute un appel API libre décidé par le modèle (GET/POST)."""
+        methode = str(action.get("method", "")).upper()
+        chemin = str(action.get("path", ""))
+        corps = action.get("body")
+        if not chemin.startswith("/"):
+            return {"ok": False, "erreur": f"chemin API invalide : {chemin!r} (attendu /...) "}
+        try:
+            if methode == "GET":
+                return self.sandbox_lire(chemin)
+            if methode == "POST":
+                return self.sandbox_agir(chemin, corps if isinstance(corps, dict) else None)
+            return {"ok": False, "erreur": f"méthode inconnue : {methode!r} (GET ou POST)"}
+        except SandboxError as e:
+            self.note("observation", f"API {methode} {chemin} en échec : {e}")
+            return {"ok": False, "erreur": str(e)}
+
+
+ACTIONS = {"api", "ask", "done", "impossible"}
+
+
+def extraire_action(texte: str):
+    """Rend l'objet action JSON contenu dans la réponse de l'agent, ou None."""
+    t = (texte or "").strip()
+    if t.startswith("```"):
+        t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
+        t = re.sub(r"\s*```\s*$", "", t)
+    i = t.find("{")
+    while i != -1:
+        try:
+            d, _ = json.JSONDecoder().raw_decode(t[i:])
+            if isinstance(d, dict) and d.get("action") in ACTIONS:
+                return d
+        except json.JSONDecodeError:
+            pass
+        i = t.find("{", i + 1)
+    return None
