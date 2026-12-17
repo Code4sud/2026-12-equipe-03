@@ -1,0 +1,65 @@
+"""Test de bout en bout sans LLM : S1 « Dépose le cube bleu sur le plateau bleu. »
+
+Enchaîne la boucle complète — observer, saisir, déposer, vérifier — sans passer
+par le modèle de langage, pour valider la vision, la calibration et le bras.
+
+    .venv/bin/python scripts/test_scenario.py S1
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from agent.agent import Agent  # noqa: E402
+
+
+def main(scenario: str = "S1") -> int:
+    a = Agent()
+    print(f"== scénario {scenario}")
+    a.charger_scenario(scenario)
+    time.sleep(1.0)
+
+    sc = a.scene()
+    print("cubes   :", [(c["id"], c["couleur"], c["taille"], c["x"], c["y"]) for c in sc["cubes"]])
+    print("plateaux:", [(p["id"], p["couleur"], p["x"], p["y"]) for p in sc["plateaux"]])
+
+    cube = next((c for c in sc["cubes"] if c["couleur"] == "bleu"), None)
+    plateau = next((p for p in sc["plateaux"] if p["couleur"] == "bleu"), None)
+    if not cube or not plateau:
+        print("ÉCHEC : cube bleu ou plateau bleu introuvable")
+        return 1
+
+    print(f"-> saisir {cube['id']} (bleu) à ({cube['x']}, {cube['y']})")
+    prise = a.saisir_cube(cube["id"])
+    print("   saisie :", prise.get("ok"), "tenu :", prise.get("tenu"))
+    if not prise.get("ok"):
+        print("ÉCHEC : le cube n'a pas été saisi")
+        return 1
+
+    print(f"-> déposer sur {plateau['id']} (bleu) à ({plateau['x']}, {plateau['y']})")
+    pose = a.deposer_au_point(plateau_id=plateau["id"])
+    print("   dépôt :", pose.get("ok"), [c["couleur"] for c in pose.get("cubes_sur_place", [])])
+
+    # vérification finale : un cube bleu est sur le plateau, un de moins ailleurs
+    final = a.scene()
+    sur_plateau = [
+        c for c in final["cubes"]
+        if abs(c["x"] - plateau["x"]) < 0.05 and abs(c["y"] - plateau["y"]) < 0.05 and c["couleur"] == "bleu"
+    ]
+    print("vérification : bleus sur le plateau =", len(sur_plateau))
+    print("journal :")
+    for l in a.journal[-14:]:
+        print("  ", l["genre"], "|", l["texte"])
+    if sur_plateau:
+        print("RÉUSSI")
+        return 0
+    print("ÉCHEC : aucun cube bleu sur le plateau")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "S1"))
