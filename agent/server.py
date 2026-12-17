@@ -148,6 +148,9 @@ async def discuter(msg: Message):
     async with verrou:
         try:
             reponse = await asyncio.to_thread(agent.discuter, msg.texte)
+        except RuntimeError as e:
+            # réglage manquant (clé LLM absente...) : message clair, pas un 500
+            raise HTTPException(503, str(e))
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
         return JSONResponse({"reponse": reponse, "journal": agent.journal})

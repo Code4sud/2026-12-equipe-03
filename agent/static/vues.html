@@ -76,6 +76,24 @@
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
          background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
 
+  /* ---- état du robot ---- */
+  .etat {
+    grid-column: 1 / -1;
+    display: grid; gap: 12px 20px;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  }
+  .etat .groupe { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .etat .titre {
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--att);
+  }
+  .etat .valeur {
+    font-size: 12.5px; line-height: 1.5; font-variant-numeric: tabular-nums;
+  }
+  .etat .valeur .ko { color: var(--ko); }
+  .etat .valeur .ok { color: var(--ok); }
+  .carte .pied .heure { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .carte .pied .fps { min-width: 38px; text-align: right; }
+
   /* ---- conversation ---- */
   aside {
     border-left: 1px solid var(--bord); background: var(--surface);
@@ -125,18 +143,35 @@
 </header>
 
 <main>
+  <section class="etat" id="etat-robot">
+    <div class="groupe"><div class="titre">Connexion</div>
+      <div class="valeur" id="etat-lien">~</div></div>
+    <div class="groupe"><div class="titre">Pose de la pince (m)</div>
+      <div class="valeur" id="etat-pose">~</div></div>
+    <div class="groupe"><div class="titre">Orientation (°)</div>
+      <div class="valeur" id="etat-orient">~</div></div>
+    <div class="groupe"><div class="titre">Joints (°)</div>
+      <div class="valeur" id="etat-joints">~</div></div>
+    <div class="groupe"><div class="titre">Pince (°)</div>
+      <div class="valeur" id="etat-pince">~</div></div>
+    <div class="groupe"><div class="titre">Mouvement</div>
+      <div class="valeur" id="etat-mouvement">~</div></div>
+  </section>
+
   <div class="carte" data-vue="top">
     <h2><span class="bloc" style="background: var(--accent)"></span>Vue du dessus
       <span class="legende">caméra RGB 1280×720</span></h2>
     <canvas></canvas>
-    <div class="pied"><code>/api/flux/top</code><span class="fps">— i/s</span></div>
+    <div class="pied"><code>/api/flux/top</code><span class="fps">— i/s</span>
+      <span class="heure" title="Heure de la dernière image reçue">aucune image reçue</span></div>
   </div>
 
   <div class="carte pince" data-vue="gripper">
     <h2><span class="bloc" style="background: var(--ok)"></span>Caméra de la pince
       <span class="legende">caméra RGB 800×600</span></h2>
     <canvas></canvas>
-    <div class="pied"><code>/api/flux/gripper</code><span class="fps">— i/s</span></div>
+    <div class="pied"><code>/api/flux/gripper</code><span class="fps">— i/s</span>
+      <span class="heure" title="Heure de la dernière image reçue">aucune image reçue</span></div>
   </div>
 </main>
 
@@ -174,12 +209,31 @@ function majStatut() {
     if (st.erreur) throw new Error(st.erreur);
     const d = st.so101f || st;
     const p = d.pose ? d.pose.data : d.pose;
+    const cl = (v, n) => (v === undefined || v === null ? "—" : v.toFixed(n));
+    // bandeau d'état : connexion, pose, orientation, joints, pince, mouvement
+    const lien = d.status || {};
+    $("etat-lien").innerHTML = lien.connected === false
+      ? `<span class="ko">déconnecté${lien.mode ? " · " + lien.mode : ""}</span>`
+      : `<span class="ok">connecté</span>${lien.mode ? " · " + lien.mode : ""}`;
+    $("etat-pose").textContent =
+      `x=${cl(p.x, 3)} y=${cl(p.y, 3)} z=${cl(p.z, 3)}`;
+    $("etat-orient").textContent =
+      `roulis=${cl(p.roll, 1)} tangage=${cl(p.pitch, 1)} lacet=${cl(p.yaw, 1)}`;
+    const jt = d.joints ? d.joints.data : {};
+    $("etat-joints").textContent =
+      `ép.=${cl(jt.shoulder_pan, 1)} épaule=${cl(jt.shoulder_lift, 1)} coude=${cl(jt.elbow_flex, 1)} poignet=${cl(jt.wrist_flex, 1)} rotation=${cl(jt.wrist_roll, 1)}`;
+    $("etat-pince").textContent = `ouverture=${cl(jt.gripper, 1)}`;
+    const mv = d.move ? d.move.data : {};
+    $("etat-mouvement").innerHTML = mv.moving
+      ? `<span class="ok">en mouvement</span>${mv.state ? " · " + mv.state : ""}`
+      : (mv.state ? mv.state : "au repos") + (mv.error_message ? ` · <span class="ko">${mv.error_message}</span>` : "");
     $("statut").textContent =
       `connecté · x=${p.x.toFixed(3)} y=${p.y.toFixed(3)} z=${p.z.toFixed(3)}`;
     $("pastille").className = "pastille";
   }).catch(() => {
     $("statut").textContent = "sandbox indisponible";
     $("pastille").className = "pastille hors";
+    $("etat-lien").innerHTML = `<span class="ko">sandbox indisponible</span>`;
   });
 }
 
@@ -210,6 +264,7 @@ function lire(carte) {
   const nom = carte.dataset.vue;
   const canvas = carte.querySelector("canvas");
   const fil = carte.querySelector(".pied .fps");
+  const heure = carte.querySelector(".pied .heure");
   const ctx = canvas.getContext("2d");
   let recus = 0;
   setInterval(() => {
@@ -239,6 +294,7 @@ function lire(carte) {
             ctx.drawImage(bmp, 0, 0);
             bmp.close();
             recus += 1;
+            heure.textContent = "dernière image " + new Date().toLocaleTimeString("fr-FR");
           }
         }
       } catch (e) {

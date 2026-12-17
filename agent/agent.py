@@ -27,9 +27,9 @@ POSE_REPOS = (0.106, 0.0, 0.238)
 PINCE_OUVERTE = float(os.getenv("PINCE_OUVERTE", "90.0"))
 PINCE_FERMEE = float(os.getenv("PINCE_FERMEE", "0.0"))
 
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.oreus.ai/v1")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://app.oreus.ai/api/v1/external/inference")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
-LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o")
+LLM_MODEL = os.getenv("LLM_MODEL", "hackathon-team-3.paiper-agent.1")
 
 PROMPT_SYSTEME = """Tu es l'agent d'un bras robotique SO101F simulé (sandbox iQANTO).
 Tu reçois des consignes en français. Tu ne devines JAMAIS une position :
