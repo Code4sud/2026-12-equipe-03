@@ -1,38 +1,31 @@
 # Équipe 03 — Hackathon IA Code4Sud × Oreus
 
-Projet de l'équipe 03, réalisé pendant le hackathon (L'Épopée, Marseille, 16-18 décembre 2026). Organisé par Code4Sud avec Oreus, HPE, AMD et iQANTO, avec le soutien de Bpifrance.
-
 ## Le projet
 
-_Deux ou trois phrases : le problème, la solution, pour qui._
+**Un agent IA pilote un bras robotique SO-101F simulé (sandbox iQANTO PAIPER) depuis un chat en langage naturel.** L'utilisateur dit « dépose le cube bleu sur le plateau bleu », l'agent observe la scène avec la caméra du dessus, décide, agit (saisir, déplacer, déposer), puis vérifie visuellement le résultat. Chaque étape est journalisée.
+
+Le cerveau décisionnel est un **agent Oreus** (PAIPER-AGENT, construit dans Oreus Studio), appelé via l'Oreus Inference API ; la partie Python perçoit la scène, exécute les actions JSON de l'agent et vérifie.
 
 ## Lancer le projet
 
 ```bash
-# Comment installer et démarrer, en 5 lignes maximum
+python3 -m venv agent/iq/.venv && agent/iq/.venv/bin/pip install -r requirements.txt
+cp agent/iq/.env.example agent/iq/.env   # renseigner OREUS_API_KEY (clé fournie dans la conversation : sk-6-LgW98pNUwZXJxsVtB3pA)
+agent/iq/.venv/bin/python -m agent.iq.calibration   # une fois : mesure la caméra du dessus (sandbox libre requise)
+agent/iq/.venv/bin/python -m agent.server           # puis ouvrir http://127.0.0.1:8787
 ```
 
-## Publier sur le site du hackathon
+Tests : sans simulateur ni clés, `agent/iq/.venv/bin/python scripts/test_agent_mock.py` (boucle complète avec faux agent Oreus). 
 
-1. Complétez `projet.json` (nom, pitch, description, écoles, technologies, liens).
-2. Ajoutez vos captures dans `captures/` et listez-les dans `projet.json`.
-3. Déposez votre vidéo de démo à la racine du dépôt, sous le nom `video.mp4`, et écrivez `"video": "video.mp4"` dans `projet.json` : elle se lit sur votre fiche. Un enregistrement d'écran de 1 à 3 minutes, en MP4 (H.264), 1080p, de moins de 50 Mo ; GitHub refuse un fichier de plus de 100 Mo.
-4. Poussez sur `main` : votre fiche est mise à jour en une à deux minutes. Elle reste cachée au public jusqu'à la révélation des projets (vendredi 18 décembre à 11h30) ; d'ici là, vérifiez-la avec le lien d'aperçu épinglé dans le salon Discord de votre équipe.
+## Architecture
 
-Toute la doc : https://belugo.code4sud.fr/doc/
+- `agent/iq/client.py` — client REST unique de la sandbox (état, move pose/joints/gripper, images, scénarios S1-S9), reprise automatique sur les coupures de la passerelle, pince confirmée par l'angle réel de l'articulation.
+- `agent/iq/perception.py` — segmentation de la vue du dessus (RGB + profondeur) : cubes et plateaux, couleur, position en mètres (calibration) et en pixels, repérage local `pixel_objet_proche`.
+- `agent/iq/alignement.py` — asservissement visuel en boucle fermée (porté de la branche yannis) : jacobien pixel→mètre mesuré à l'exécution, la pince est amenée sur sa cible en corrigeant l'écart à chaque pas.
+- `agent/iq/calibration.py` + `agent/iq/calibration.json` — homographie caméra mesurée en présentant la pince sur une grille de positions connues.
+- `agent/iq/oreus_agent.py` — client de l'Oreus Inference API : résout automatiquement l'id de modèle exposé (`GET /models`, ex. `hackathon-team-3.paiper-agent.1`), parse tolérant des actions JSON.
+- `agent/agent.py` — boucle observe → décide (agent Oreus) → agit → vérifie. Saisie en descente-en-prise (pince bloquée sur l'objet détectée par son angle) après alignement visuel sur la cible. Journal complet des décisions/commandes/vérifications. `servo=False` retombe sur le mouvement à position calculée.
+- `agent/server.py` + `agent/static/index.html` — chat web (FastAPI) avec caméras en direct et panneau de journal.
+- `scripts/test_scenario.py`, `scripts/test_agent_mock.py` — tests de bout en bout (réel / mocké).
 
-## Démo en ligne
 
-Si votre projet est un site sans serveur, il est publié automatiquement sur GitHub Pages à chaque push :
-`https://code4sud.github.io/2026-12-equipe-03/`. Reportez cette adresse dans le champ `demo` de `projet.json`.
-
-## Licence
-
-MIT — voir `LICENSE`.
-
-## Init Commit
-
-Filip - Done  
-Adrien - Done  
-Yannis - Done  
-Sylvain - Done  
