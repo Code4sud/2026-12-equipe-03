@@ -36,9 +36,22 @@ POSE_REPOS = (0.106, 0.0, 0.238)
 # La pince s'ouvre en degres (0 a 94.9, cf. GripperTargetRequest)
 PINCE_OUVERTE = float(os.getenv("PINCE_OUVERTE", "90.0"))
 PINCE_FERMEE = float(os.getenv("PINCE_FERMEE", "0.0"))
-# Descente en prise : paliers de z testes, de haut en bas
-Z_DESCENTE = (0.06, 0.04, 0.025, 0.015)
+# Descente en prise : la hauteur vient de la CAMERA DE PROFONDEUR (deux images
+# confirmees, cf. perception.profondeur_confirmee / plan_local) : la pince ne
+# descend jamais jusqu'a une hauteur non mesuree. Les paliers ne servent que
+# de REPLI quand la profondeur n'est pas exploitable.
+Z_DESCENTE = (0.06, 0.04, 0.025, 0.015)  # repli uniquement
+Z_PRISE_FACTOR = 0.55                     # on mord a ~55% de la hauteur du cube
+Z_PRISE_MIN = 0.012                       # seuil bas : on s'arrete avant d'ecraser le plan
+Z_PRISE_MAX = 0.055
+ECART_PLAN_MM = 30.0    # au-dela, la lecture n'est pas celle du plan local
+H_MIN_OBJET_MM = 5.0    # sous cette hauteur, il n'y a pas d'objet sous la pince
 ANGLE_PRISE = 3.0  # degres : pince bloquee sur un objet si gripper > ce seuil apres fermeture
+
+# Double controle de la pince avant fermeture/ouverture : pose commandee vs pose reelle
+SEUIL_POSE_M = 0.008      # ecart maximal accepte en x/y (m)
+SEUIL_POSE_Z_M = 0.012    # ecart maximal accepte en z (m)
+SEUIL_POSE_ESSAIS = 2     # re-approches avant de refuser la commande de pince
 
 
 class Agent:
@@ -120,15 +133,157 @@ class Agent:
         except SandboxError:
             return None
 
-    def _descente_en_prise(self, x, y):
-        """Descend jusqu'a ce que la pince morde : renvoie (z_atteint, pris)."""
-        for z in Z_DESCENTE:
+    # ---------- double controle de la pince ----------
+
+    def _pose_reelle(self):
+        """Pose reelle (x, y, z) de la pince, ou None si illisible.
+
+        Lue sur la sandbox elle-meme : c'est la position REELLE qui est
+        comparee a la position commandee, jamais la commande prise pour faite.
+        """
+        try:
+            p = self.sandbox.pose()
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(p, dict) or not all(k in p for k in ("x", "y", "z")):
+            return None
+        try:
+            return {"x": float(p["x"]), "y": float(p["y"]), "z": float(p["z"])}
+        except (TypeError, ValueError):
+            return None
+
+    def _pince_confirmee(self, x, y, z, etape: str, strict: bool = True) -> bool:
+        """Pose reelle de la pince verifiee juste avant une commande de pince.
+
+        Compare (x, y, z) commandes a la pose reellement atteinte, re-approche
+        tant que l'ecart depasse le seuil, journalise chaque controle.
+        strict=True (fermeture sur un cube) : sans confirmation, la fermeture
+        est REFUSEE, jamais de prise dans le vide sur une pose non verifiee.
+        strict=False (relachement du cube en main) : avertissement journalise,
+        mais on ne reste pas bloque avec un cube ferme au bout de la pince.
+        """
+        for essai in range(SEUIL_POSE_ESSAIS + 1):
+            pos = self._pose_reelle()
+            if pos is not None:
+                ex = abs(pos["x"] - x)
+                ey = abs(pos["y"] - y)
+                ez = abs(pos["z"] - z)
+                if ex <= SEUIL_POSE_M and ey <= SEUIL_POSE_M and ez <= SEUIL_POSE_Z_M:
+                    self.note(
+                        "verification",
+                        f"{etape}: pose reelle ({pos['x']:.3f}, {pos['y']:.3f}, {pos['z']:.3f}) "
+                        f"controlee, ecart {ex*1000:.1f}/{ey*1000:.1f}/{ez*1000:.1f} mm -> validee",
+                    )
+                    return True
+                self.note(
+                    "verification",
+                    f"{etape}: pose reelle ({pos['x']:.3f}, {pos['y']:.3f}, {pos['z']:.3f}) "
+                    f"!= cible ({x:.3f}, {y:.3f}, {z:.3f}) -> re-approche {essai + 1}",
+                )
+            else:
+                self.note("verification", f"{etape}: pose reelle illisible -> re-approche {essai + 1}")
+            if essai < SEUIL_POSE_ESSAIS:
+                # re-approche puis on re-contrôle (la boucle tourne une fois de
+                # plus : la dernière correction est BIEN re-vérifiée)
+                self._aller(x, y, z)
+                time.sleep(0.4)
+        if strict:
+            self.note("verification",
+                      f"{etape}: pose reelle toujours non confirmee -> commande de pince REFUSEE")
+            return False
+        self.note("verification",
+                  f"{etape}: pose reelle non confirmee apres {SEUIL_POSE_ESSAIS} re-approches "
+                  f"-> relachement quand meme (cube en main)")
+        return True
+
+    # ---------- hauteur de prise depuis la camera de profondeur ----------
+
+    def _mesure_profondeur(self, cible_px):
+        """(hauteur_objet_mm, plan_mm) confirmes sous la cible, ou (None, None).
+
+        La carte de profondeur est frequemment fausse : deux images
+        independantes doivent coïncider, le plan local autour du cube doit
+        rester concordant, les bornes physiques doivent tenir. Tout ecart ->
+        lecture rejetee, la descente ne retombe alors QUE sur un repli clair.
+        A appeler le bras GARE (hors du champ) sinon la pince elle-meme
+        pollue la lecture.
+        """
+        if not cible_px:
+            return None, None
+        u, v = float(cible_px[0]), float(cible_px[1])
+        try:
+            _, prof_a = self.sandbox.top_depth()
+            time.sleep(0.2)
+            _, prof_b = self.sandbox.top_depth()
+        except Exception:  # noqa: BLE001
+            self.note("observation", "camera de profondeur injoignable -> hauteur non mesuree")
+            return None, None
+        sommet = perception.profondeur_confirmee(prof_a, prof_b, u, v)
+        plan = perception.plan_local(prof_a, prof_b, u, v)
+        if sommet is None or plan is None:
+            self.note("observation",
+                      "lecture de profondeur rejetee (images discordantes, pixels invalides "
+                      "ou dispersion forte) -> hauteur non mesuree")
+            return None, None
+        h_mm = plan - sommet
+        if h_mm < -ECART_PLAN_MM:
+            self.note("observation",
+                      f"lecture incoherente : sommet {sommet:.0f}mm sous le plan "
+                      f"{plan:.0f}mm -> hauteur non exploitable")
+            return None, None
+        h_mm = max(0.0, h_mm)
+        self.note("observation",
+                  f"profondeur confirmee (2 images coherentes) : sommet objet {sommet:.0f}mm, "
+                  f"plan local {plan:.0f}mm -> hauteur d'objet {h_mm:.0f}mm")
+        return h_mm, plan
+
+    def _descente_en_prise(self, x, y, cible_px=None, h_mm=None):
+        """Descend jusqu'a ce que la pince morde : renvoie (z_atteint, pris).
+
+        La hauteur de fermeture vient de la CAMERA DE PROFONDEUR (lecture
+        doublee et controlee) : la pince ne descend jamais jusqu'a une hauteur
+        inventee, sinon elle se referme DANS LE VIDE au-dessus du cube.
+        Z_DESCENTE ne sert que de repli CLAIR quand la profondeur est
+        inexploitable, et avant CHAQUE fermeture la pose reelle de la pince
+        est verifiee (cf. _pince_confirmee).
+        """
+        if h_mm is None and cible_px is not None:
+            h_mm, _ = self._mesure_profondeur(cible_px)
+        if h_mm is not None:
+            if h_mm < H_MIN_OBJET_MM:
+                self.note("observation",
+                          f"profondeur confirmee : RIEN sous la cible (hauteur {h_mm:.0f}mm "
+                          f"< {H_MIN_OBJET_MM:.0f}mm) -> pas de fermeture dans le vide")
+                return None, False
+            z_cible = h_mm / 1000.0 * Z_PRISE_FACTOR
+            if z_cible > Z_PRISE_MAX:
+                z_cible = Z_PRISE_MAX
+            if z_cible < Z_PRISE_MIN:
+                # Jamais de REMONTee sous le sommet mesure : un objet trop bas
+                # pour le seuil bas est refuse plutot que saisi dans le vide.
+                self.note("observation",
+                          f"objet trop bas ({h_mm:.0f}mm) pour la hauteur de prise "
+                          f"minimale -> pas de fermeture")
+                return None, False
+            paliers = (z_cible,)
+            self.note("observation",
+                      f"hauteur de prise issue de la profondeur : z={z_cible:.3f} m "
+                      f"({h_mm:.0f}mm d'objet, mors a {Z_PRISE_FACTOR:.0%} de sa hauteur)")
+        else:
+            paliers = Z_DESCENTE
+            self.note("observation",
+                      f"REPLI profondeur inexploitable : descente par paliers {paliers}")
+        self._aller(x, y, Z_HAUT)  # approche par le haut, jamais en diagonale
+        for z in paliers:
             try:
                 r = self._aller(x, y, z)
             except SandboxError as e:
                 self.note("commande", f"descente z={z:.3f} interrompue ({e})")
                 continue
             if not r.get("success"):
+                continue
+            # JAMAIS de fermeture sans double controle de la pose reelle
+            if not self._pince_confirmee(x, y, z, f"avant fermeture (z={z:.3f})"):
                 continue
             self._pincer(PINCE_FERMEE)
             time.sleep(0.8)
@@ -141,7 +296,7 @@ class Agent:
             if angle is not None and angle > ANGLE_PRISE:
                 self.note("verification", f"prise detectee (pince bloquee a {angle:.1f} deg sur un objet)")
                 return z, True
-            # rien entre les mors : on rouvre et on descend plus bas
+            # rien entre les mors : on rouvre et on tente le palier suivant
             self._pincer(PINCE_OUVERTE)
             time.sleep(0.4)
         return None, False
@@ -208,13 +363,34 @@ class Agent:
                     + (f", ecart {ecart:.0f} px" if ecart is not None else "")
                     + f", position corrigee x={x:.3f} y={y:.3f}",
                 )
-            _, pris = self._descente_en_prise(x, y)
+            # le bras est encore dans le champ : on regarde la profondeur hors
+            # du champ (bras gare) pour ne pas mesurer la pince au lieu du cube
+            h_mm = None
+            cible_ref = None
+            if cible_px is not None:
+                self.garer()
+                time.sleep(0.5)
+                reference2, rgb_reference2 = self._reference()
+                if cube.get("rgb"):
+                    cible_ref = perception.pixel_objet_proche(
+                        rgb_reference2, cube["rgb"], cible_px[0], cible_px[1]) or cible_px
+                h_mm, _ = self._mesure_profondeur(cible_ref)
+            self._aller(x, y, z_align)
+            _, pris = self._descente_en_prise(x, y, cible_px=cible_ref or cible_px, h_mm=h_mm)
             self._aller(x, y, Z_HAUT)
         else:
             self._aller(x, y, Z_HAUT)
             self._aller(x, y, Z_SAISIE)
-            self._pincer(PINCE_FERMEE)
-            pris = True
+            # double controle strict : pas de fermeture sans pose reelle confirmee
+            pris = self._pince_confirmee(x, y, Z_SAISIE, f"avant fermeture (z={Z_SAISIE:.3f})")
+            if pris:
+                self._pincer(PINCE_FERMEE)
+                time.sleep(0.8)
+                angle = self._angle_pince()
+                pris = angle is not None and angle > ANGLE_PRISE
+                self.note("verification",
+                          f"apres fermeture : pince a {angle if angle is not None else '?'} deg "
+                          f"-> prise confirmee {pris}")
             self._aller(x, y, Z_HAUT)
         # controle final par la vision : le cube a-t-il quitte sa place ?
         apres = self.scene()
@@ -266,11 +442,22 @@ class Agent:
             )
         else:
             self._aller(x, y, Z_HAUT)
-        self._aller(x, y, Z_DEPOT)
+        # Hauteur de depot : Z_DEPOT est la hauteur du PLAN DE TRAVAIL (z=0 en
+        # base_link), la profondeur (distance camera -> sol, ~700mm) ne sert
+        # PAS ici de hauteur : on ne la convertit pas en z.
+        z_depot = Z_DEPOT
+        self._aller(x, y, z_depot)
+        # double controle de la pose reelle AVANT d'ouvrir la pince
+        self._pince_confirmee(x, y, z_depot, f"avant relachement (z={z_depot:.3f})", strict=False)
         self._pincer(PINCE_OUVERTE)
         self._aller(x, y, Z_HAUT)
         apres = self.scene()
-        proche = [c for c in apres if abs(c["x"] - x) < 0.07 and abs(c["y"] - y) < 0.07]
+        proche = [
+            c for c in apres
+            if c["kind"] == "cube"
+            and abs(c["x"] - x) < 0.07
+            and abs(c["y"] - y) < 0.07
+        ]
         self.note("verification",
                   f"apres depot en ({x:.3f}, {y:.3f}) : {len(proche)} cube(s) a cet endroit "
                   f"{[c['id'] + ' ' + c['color'] for c in proche]}")

@@ -29,6 +29,79 @@ ECART_SOL_MM = 8          # un cube dépasse du sol en profondeur
 RATIO_GRAND = 1.15
 RATIO_PETIT = 0.85
 
+# ---- lecture fiable de la carte de profondeur (mm) ----
+# La carte de profondeur d'une caméra du dessus est souvent fausse (pixels
+# manquants, réflexions sur les bords, profondeur qui dérave). Avant de
+# descendre le bras, on lit ici ET on recoupe : fenêtre de voisinage,
+# bornes physiques, dispersion faible, et deux images indépendantes
+# identiques. Tout écart -> lecture rejetée (None).
+PROF_MIN_MM = 150.0          # plan de travail attendu entre 150 et 2500 mm,
+PROF_MAX_MM = 2500.0         # bornes physiques de la caméra du dessus
+PROF_FENETRE = 9             # fenêtre de lecture (px)
+PROF_VALIDES_MIN = 30        # pixels valides minimum pour accepter une lecture
+PROF_MAD_RATIO_MAX = 0.06    # dispersion relative (MAD/médiane) : au-delà, rejet
+PROF_TOL_CONFORME_MM = 12.0  # deux images indépendantes doivent coïncider à 12 mm
+PROF_TOL_PLAN_MM = 25.0      # plan local : les lectures autour de la cible doivent
+                             # rester concordantes entre elles
+
+
+def profondeur_fiable(profondeur, u: float, v: float, fenetre: int = PROF_FENETRE):
+    """Lecture LOCALE de la carte de profondeur (mm) en (u, v), ou None.
+
+    Trois contrôles, tous obligatoires : assez de pixels valides autour de la
+    cible, médiane dans les bornes physiques, dispersion (MAD / médiane) faible.
+    Une valeur douteuse rend None au lieu d'entraîner une descente en l'air.
+    """
+    h, w = profondeur.shape[:2]
+    u0, v0 = int(round(u)), int(round(v))
+    if not (0 <= u0 < w and 0 <= v0 < h):
+        return None
+    f = max(1, fenetre // 2)
+    zone = profondeur[max(0, v0 - f):min(h, v0 + f + 1),
+                      max(0, u0 - f):min(w, u0 + f + 1)].astype(float)
+    valides = zone[zone > 0]
+    if valides.size < PROF_VALIDES_MIN:
+        return None
+    med = float(np.median(valides))
+    if not (PROF_MIN_MM <= med <= PROF_MAX_MM):
+        return None
+    mad = float(np.median(np.abs(valides - med)))
+    if med and mad / med > PROF_MAD_RATIO_MAX:
+        return None
+    return med
+
+
+def profondeur_confirmee(profondeur_a, profondeur_b, u: float, v: float,
+                         fenetre: int = PROF_FENETRE,
+                         tol_mm: float = PROF_TOL_CONFORME_MM):
+    """DOUBLE contrôle : deux images de profondeur indépendantes doivent
+    coïncider à tol_mm près, sinon la lecture est rejetée (None)."""
+    a = profondeur_fiable(profondeur_a, u, v, fenetre)
+    b = profondeur_fiable(profondeur_b, u, v, fenetre)
+    if a is None or b is None:
+        return None
+    if abs(a - b) > tol_mm:
+        return None
+    return (a + b) / 2.0
+
+
+def plan_local(profondeur_a, profondeur_b, u: float, v: float, rayon: int = 80):
+    """Profondeur du plan de travail LOCAL autour de l'objet (u, v), ou None.
+
+    Quatre lectures confirmées autour de la cible ; si elles divergent (objets
+    voisins, bord de table), on ne tranche pas -> None.
+    """
+    lectures = []
+    for du, dv in ((rayon, rayon), (-rayon, rayon), (rayon, -rayon), (-rayon, -rayon)):
+        p = profondeur_confirmee(profondeur_a, profondeur_b, u + du, v + dv, fenetre=11)
+        if p is not None:
+            lectures.append(p)
+    if len(lectures) < 2:
+        return None
+    if max(lectures) - min(lectures) > PROF_TOL_PLAN_MM:
+        return None
+    return float(np.median(lectures))
+
 # Familles de teinte (0-1) pour ne pas fusionner deux objets de couleurs
 # différentes qui se touchent.
 FAMILLES = {
@@ -171,6 +244,30 @@ def scene_table(rgb: np.ndarray, profondeur: np.ndarray, calibration: dict | Non
                        "pixel": (round(o["pixel"]["u"], 1), round(o["pixel"]["v"], 1)),
                        "rgb": o.get("rgb")})
     return objets
+
+
+def pixel_objet_proche(rgb: np.ndarray, couleur_rgb, u0: float, v0: float, fenetre: int = 70):
+    """Pixel du plus gros groupe de pixels de la couleur donnee, dans une fenetre.
+
+    Mesure LOCALE : elle ne depend que des pixels voisins, donc elle annule
+    l'erreur globale de la calibration quand on la compare a la pince, mesuree
+    de la meme facon au meme endroit.
+    """
+    h, w = rgb.shape[:2]
+    u_lo, u_hi = max(0, int(u0) - fenetre), min(w, int(u0) + fenetre)
+    v_lo, v_hi = max(0, int(v0) - fenetre), min(h, int(v0) + fenetre)
+    zone = rgb[v_lo:v_hi, u_lo:u_hi].astype(int)
+    distance = np.abs(zone - np.array(couleur_rgb, dtype=int)).sum(axis=2)
+    m = distance < 110
+    if m.sum() < 25:
+        return None
+    labels, n = ndimage.label(m)
+    if n == 0:
+        return None
+    tailles = ndimage.sum(m, labels, range(1, n + 1))
+    plus_gros = int(np.argmax(tailles)) + 1
+    ys, xs = np.nonzero(labels == plus_gros)
+    return float(xs.mean() + u_lo), float(ys.mean() + v_lo)
 
 
 def annotate(rgb: np.ndarray, objets: list[dict], brutes: dict) -> Image.Image:

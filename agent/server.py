@@ -185,9 +185,10 @@ async def observer():
 
 @app.post("/api/reinitialiser")
 def reinitialiser():
-    agent.messages = [agent.messages[0]]
     agent.journal.clear()
     agent.tenu = None
+    if hasattr(agent.oreus, "history"):
+        agent.oreus.history.clear()
     return JSONResponse({"ok": True})
 
 

@@ -30,12 +30,21 @@ class FakeSandbox:
         self.grippers = []
         self.scenarios = []
         self._cube_present = True  # C1 visible until "grasped"
+        self._held = False
+        self._dropped = False
+        self._gripper = 90.0
+        self._pose = {"x": 0.106, "y": 0.0, "z": 0.238}
 
     # images: a 1280x720 RGB with one blue square, depth map flat
     def top_rgb(self):
         from PIL import Image
         rgb = np.zeros((720, 1280, 3), dtype=np.uint8)
-        rgb[300:340, 480:520] = (30, 60, 220)  # blue cube blob ~ C1
+        rgb[250:310, 780:840] = (30, 60, 220)  # blue tray blob ~ P1
+        if self._cube_present:
+            if self._dropped:
+                rgb[260:300, 720:760] = (30, 60, 220)
+            else:
+                rgb[300:340, 480:520] = (30, 60, 220)  # blue cube blob ~ C1
         return Image.fromarray(rgb), rgb
 
     def top_depth(self):
@@ -51,14 +60,21 @@ class FakeSandbox:
     # motion
     def move_pose(self, x, y, z, **kw):
         self.moves.append((round(x, 3), round(y, 3), round(z, 3)))
+        self._pose = {"x": float(x), "y": float(y), "z": float(z)}
         return {"success": True, "status": "ok"}
 
     def move_gripper(self, target, **kw):
         self.grippers.append(target)
         if target < 10:  # closing the gripper "picks up" C1
             self._cube_present = False
+            self._held = True
+            self._gripper = 5.0  # blocked joint angle: object between the fingers
         else:
-            self._cube_present = True  # opening drops it back (at the drop point)
+            if self._held:
+                self._dropped = True
+            self._held = False
+            self._cube_present = True
+            self._gripper = float(target)
         return {"success": True, "status": "ok", "gripper_deg": target}
 
     def stop(self):
@@ -67,11 +83,24 @@ class FakeSandbox:
     def load_scenario(self, scenario, seed=None):
         self.scenarios.append(scenario)
         self._cube_present = True
+        self._held = False
+        self._dropped = False
         return {"sucess": True}
 
     def state(self):
         return {"status": {"connected": True, "mode": "mock"},
-                "joints": {"data": {}}, "pose": {"data": {}}, "move": {"data": {}}}
+                "joints": {"data": {"gripper": self._gripper}},
+                "pose": {"data": dict(self._pose)},
+                "move": {"data": {"planning": False, "executing": False,
+                                  "manipulator_executing": False,
+                                  "gripper_executing": False, "moving": False,
+                                  "has_result": True, "success": True}}}
+
+    def joints(self):
+        return self.state()["joints"]["data"]
+
+    def pose(self):
+        return self.state()["pose"]["data"]
 
 
 class FakeOreus:
@@ -99,14 +128,12 @@ class FakeOreus:
 
 
 def main() -> int:
-    # calibration: reuse the committed one if present, else a trivial identity H
-    from agent.iq import calibration
-    if os.path.exists(calibration.FICHIER):
-        cal = calibration.charger()
-    else:
-        import numpy as np
-        H = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-        cal = {"H": H.tolist()}
+    # Calibration locale au faux repère image : évite de dépendre de la
+    # calibration matérielle committée pour ce test hors ligne.
+    H = np.array([[0.0001, 0.0, -0.03],
+                  [0.0, 0.0001, -0.03],
+                  [0.0, 0.0, 1.0]])
+    cal = {"H": H.tolist()}
 
     fake_sb = FakeSandbox()
     fake_oreus = FakeOreus()
@@ -127,8 +154,10 @@ def main() -> int:
         erreurs.append(f"champs manquants dans la scène: {scene0}")
 
     # grasp executed: gripper opened then closed, several pose moves
-    if fake_sb.grippers[:2] != [90.0, 0.0]:
-        erreurs.append(f"séquence pince attendue [90, 0], vue {fake_sb.grippers}")
+    if fake_sb.grippers != [90.0, 0.0, 90.0]:
+        erreurs.append(f"séquence pince attendue [90, 0, 90], vue {fake_sb.grippers}")
+    if any("0 cube(s) a cet endroit" in e["texte"] for e in a.journal):
+        erreurs.append("le dépôt n'a pas été confirmé par une cube visible")
     if len(fake_sb.moves) < 6:
         erreurs.append(f"trop peu de move_pose: {fake_sb.moves}")
 

@@ -55,7 +55,7 @@ class Sandbox:
                     continue
                 r.raise_for_status()
                 return r
-            except requests.ConnectionError as e:
+            except (requests.ConnectionError, requests.Timeout) as e:
                 last = e
                 time.sleep(1.0 + attempt)
         raise SandboxError(f"{method} {url} failed after retries: {last}")
