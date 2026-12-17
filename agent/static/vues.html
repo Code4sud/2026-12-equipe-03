@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Robot · vues caméra</title>
+<title>Robot · vues caméra + agent</title>
 <style>
   :root {
     --fond: #0f1115; --surface: #171a21; --surface-2: #1f2430;
@@ -16,22 +16,35 @@
             --texte: #14161c; --att: #5b6377; --bord: #d9dde6; }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: var(--police); background: var(--fond); color: var(--texte); }
+  body {
+    margin: 0; font-family: var(--police); background: var(--fond); color: var(--texte);
+    display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto minmax(0, 1fr);
+    height: 100vh;
+  }
   header {
-    display: flex; align-items: center; gap: 12px;
+    grid-column: 1 / -1; display: flex; align-items: center; gap: 12px;
     padding: 10px 16px; border-bottom: 1px solid var(--bord); background: var(--surface);
-    position: sticky; top: 0;
+    position: sticky; top: 0; z-index: 10;
   }
   header h1 { font-size: 15px; margin: 0; font-weight: 600; }
   header .spacer { flex: 1; }
   .statut { font-size: 12px; color: var(--att); display: flex; align-items: center; gap: 6px; }
   .pastille { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
   .pastille.hors { background: var(--ko); }
-  .statut b { color: var(--texte); font-weight: 600; }
-  .grille {
-    display: grid; gap: 14px; padding: 16px;
-    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-    max-width: 1280px; margin: 0 auto;
+  button, textarea { font: inherit; color: inherit; }
+  button {
+    background: var(--surface-2); border: 1px solid var(--bord); border-radius: 8px;
+    padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.principal { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .6; cursor: default; }
+
+  /* ---- vues caméra ---- */
+  main {
+    display: grid; gap: 14px; padding: 16px; min-height: 0; overflow: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
   }
   .carte {
     background: var(--surface); border: 1px solid var(--bord); border-radius: var(--rayon);
@@ -59,14 +72,51 @@
     border-radius: var(--rayon); backdrop-filter: blur(6px); display: flex;
   }
   .carte.agrandie canvas { aspect-ratio: auto; flex: 1; height: 0; cursor: zoom-out; }
-  body.voile > header, body.voile > .grille > .carte:not(.agrandie) { opacity: .35; }
+  body.voile > header, body.voile > aside, body.voile > .carte:not(.agrandie) { opacity: .35; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
          background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+
+  /* ---- conversation ---- */
+  aside {
+    border-left: 1px solid var(--bord); background: var(--surface);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  aside h2 {
+    font-size: 13px; margin: 0; padding: 12px 14px; border-bottom: 1px solid var(--bord);
+    display: flex; align-items: center; gap: 8px; font-weight: 600;
+  }
+  aside h2 .spacer { flex: 1; }
+  aside h2 button { padding: 4px 10px; font-size: 12px; }
+  .fil { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .bulle {
+    max-width: 88%; padding: 9px 12px; border-radius: var(--rayon); line-height: 1.45;
+    white-space: pre-wrap; font-size: 13.5px;
+  }
+  .moi { align-self: flex-end; background: var(--accent); color: #fff; }
+  .lui { align-self: flex-start; background: var(--surface-2); }
+  .erreur { align-self: flex-start; background: #3a1d1d; color: #ffb4b4; }
+  .attente { color: var(--att); font-style: italic; }
+  .vide { color: var(--att); font-size: 12.5px; text-align: center; margin-top: 28px; }
+  .compose {
+    display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--bord); align-items: flex-end;
+  }
+  .compose textarea {
+    flex: 1; resize: none; min-height: 44px; overflow: hidden;
+    background: var(--surface-2);
+    border: 1px solid var(--bord); border-radius: 10px; padding: 11px 12px;
+    font-size: 13.5px; line-height: 1.35;
+  }
+
+  @media (max-width: 1080px) {
+    body { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; }
+    main { grid-template-columns: 1fr; overflow: visible; }
+    aside { border-left: none; border-top: 1px solid var(--bord); height: 70vh; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <h1>Robot SO101F · vues caméra</h1>
+  <h1>Robot SO101F · vues caméra + agent</h1>
   <div class="spacer"></div>
   <div class="statut">
     <span class="pastille" id="pastille"></span>
@@ -74,7 +124,7 @@
   </div>
 </header>
 
-<div class="grille">
+<main>
   <div class="carte" data-vue="top">
     <h2><span class="bloc" style="background: var(--accent)"></span>Vue du dessus
       <span class="legende">caméra RGB 1280×720</span></h2>
@@ -88,17 +138,36 @@
     <canvas></canvas>
     <div class="pied"><code>/api/flux/gripper</code><span class="fps">— i/s</span></div>
   </div>
+</main>
 
-  <div class="carte" data-vue="depth">
-    <h2><span class="bloc" style="background: var(--att)"></span>Profondeur (vue du dessus)
-      <span class="legende">carte de profondeur</span></h2>
-    <canvas></canvas>
-    <div class="pied"><code>/api/flux/depth</code><span class="fps">— i/s</span></div>
+<aside>
+  <h2>Conversation avec l'agent
+    <span class="spacer"></span>
+    <button id="nouvelle" title="Repartir de zéro">Nouvelle conversation</button>
+  </h2>
+  <div class="fil" id="fil">
+    <div class="vide">Aucune conversation pour le moment.</div>
   </div>
-</div>
+  <div class="compose">
+    <textarea id="texte" placeholder="Ex. : Dépose le cube bleu sur le plateau bleu."></textarea>
+    <button class="principal" id="envoyer">Envoyer</button>
+  </div>
+</aside>
 
 <script>
 const $ = (id) => document.getElementById(id);
+
+async function jget(url) { const r = await fetch(url); return r.json(); }
+async function jpost(url, corps) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: corps ? JSON.stringify(corps) : undefined,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+  return d;
+}
 
 function majStatut() {
   fetch("/api/etat").then((r) => r.json()).then((st) => {
@@ -129,10 +198,7 @@ function decouper(buf) {
   let d = 0;
   for (;;) {
     const i = chercher(buf, [0xff, 0xd8], d);
-    const reste = i < 0
-      ? buf.subarray(Math.max(0, buf.length - 1))
-      : null;
-    if (i < 0) return { trames, reste };
+    if (i < 0) return { trames, reste: buf.subarray(Math.max(0, buf.length - 1)) };
     const j = chercher(buf, [0xff, 0xd9], i + 2);
     if (j < 0) return { trames, reste: buf.subarray(i) };
     trames.push(buf.subarray(i, j + 2));
@@ -199,8 +265,101 @@ document.addEventListener("keydown", (e) => {
   if (ouverte) basculer(ouverte);
 });
 
+// ---- Conversation avec l'agent ----
+
+function bulle(texte, classe) {
+  $("fil").querySelector(".vide")?.remove();
+  const d = document.createElement("div");
+  d.className = "bulle " + classe;
+  d.textContent = texte;
+  $("fil").appendChild(d);
+  $("fil").scrollTop = $("fil").scrollHeight;
+  return d;
+}
+
+// La conversation vient du journal de l'agent : utilisateur -> moi, réponse -> lui.
+function dessinerConversation(journal) {
+  const fil = $("fil");
+  fil.innerHTML = "";
+  const echanges = (journal || []).filter(
+    (l) => l.genre === "utilisateur" || l.genre === "reponse",
+  );
+  for (const l of echanges) bulle(l.texte, l.genre === "utilisateur" ? "moi" : "lui");
+  if (!echanges.length) {
+    const d = document.createElement("div");
+    d.className = "vide";
+    d.textContent = "Aucune conversation pour le moment.";
+    fil.appendChild(d);
+  }
+  fil.scrollTop = fil.scrollHeight;
+}
+
+async function majConversation() {
+  try {
+    const j = await jget("/api/journal");
+    if (!enCours) dessinerConversation(j.journal || []);
+  } catch (e) { /* le service peut être occupé, on réessaiera */ }
+}
+
+let enCours = false;
+
+function majBouton() {
+  $("envoyer").disabled = enCours;
+  $("envoyer").textContent = enCours ? "…" : "Envoyer";
+}
+
+async function envoyer() {
+  const texte = $("texte").value.trim();
+  if (!texte || enCours) return;
+  $("texte").value = "";
+  ajusterZone();
+  bulle(texte, "moi");
+  enCours = true;
+  majBouton();
+  const attente = bulle("l'agent réfléchit…", "lui attente");
+  try {
+    const d = await jpost("/api/discuter", { texte });
+    attente.remove();
+    bulle(d.reponse, "lui");
+  } catch (e) {
+    attente.remove();
+    bulle("Erreur : " + e.message, "erreur");
+  } finally {
+    enCours = false;
+    majBouton();
+    $("texte").focus();
+    majConversation();
+  }
+}
+
+$("envoyer").onclick = envoyer;
+
+// La zone de texte grandit avec son contenu : jamais de barre de défilement interne.
+function ajusterZone() {
+  const z = $("texte");
+  z.style.height = "auto";
+  z.style.height = z.scrollHeight + "px";
+}
+$("texte").addEventListener("input", ajusterZone);
+ajusterZone();
+
+$("texte").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); envoyer(); }
+});
+$("nouvelle").onclick = async () => {
+  try {
+    await jpost("/api/reinitialiser");
+    dessinerConversation([]);
+    $("texte").focus();
+  } catch (e) {
+    bulle("Erreur : " + e.message, "erreur");
+  }
+};
+
 majStatut();
 setInterval(majStatut, 4000);
+majConversation();
+setInterval(majConversation, 5000);
 </script>
 </body>
 </html>
