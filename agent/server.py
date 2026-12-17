@@ -21,13 +21,18 @@ from pydantic import BaseModel
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 from agent.agent import Agent  # noqa: E402
-from agent.sandbox import Sandbox  # noqa: E402
+from agent.iq.client import Sandbox  # noqa: E402
+from agent.iq.oreus_agent import OreusAgent, OreusAgentError  # noqa: E402
 
 RACINE = Path(__file__).resolve().parent.parent
 STATIQUE = RACINE / "agent" / "static"
 
 app = FastAPI(title="Agent bras SO101F")
 agent = Agent()
+try:
+    agent.oreus = OreusAgent()
+except OreusAgentError as e:
+    agent.note("systeme", f"Agent Oreus indisponible: {e}")
 verrou = asyncio.Lock()
 
 
@@ -68,17 +73,16 @@ def image(nom: str):
     sb: Sandbox = agent.sandbox
     try:
         if nom == "gripper":
-            arr = sb.gripper_rgb()
+            _, arr = sb.gripper_rgb()
         elif nom == "depth":
             from PIL import Image
-            import numpy as np
-            d = sb.top_depth()
+            _, d = sb.top_depth()
             v = (d.astype(float) / max(1, d.max()) * 255).astype("uint8")
             buf = io.BytesIO()
             Image.fromarray(v).save(buf, format="PNG")
             return JSONResponse({"image": base64.b64encode(buf.getvalue()).decode()})
         else:
-            arr = sb.top_rgb()
+            _, arr = sb.top_rgb()
     except Exception as e:  # noqa: BLE001
         raise HTTPException(503, str(e))
     from PIL import Image

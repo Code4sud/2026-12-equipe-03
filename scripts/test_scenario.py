@@ -1,7 +1,7 @@
 """Test de bout en bout sans LLM : S1 « Dépose le cube bleu sur le plateau bleu. »
 
 Enchaîne la boucle complète — observer, saisir, déposer, vérifier — sans passer
-par le modèle de langage, pour valider la vision, la calibration et le bras.
+par l'agent Oreus, pour valider la vision, la calibration et le bras.
 
     .venv/bin/python scripts/test_scenario.py S1
 """
@@ -24,11 +24,13 @@ def main(scenario: str = "S1") -> int:
     time.sleep(1.0)
 
     sc = a.scene()
-    print("cubes   :", [(c["id"], c["couleur"], c["taille"], c["x"], c["y"]) for c in sc["cubes"]])
-    print("plateaux:", [(p["id"], p["couleur"], p["x"], p["y"]) for p in sc["plateaux"]])
+    print("cubes   :", [(c["id"], c["color"], c["size"], c["x"], c["y"])
+                        for c in sc if c["kind"] == "cube"])
+    print("plateaux:", [(p["id"], p["color"], p["x"], p["y"])
+                        for p in sc if p["kind"] == "tray"])
 
-    cube = next((c for c in sc["cubes"] if c["couleur"] == "bleu"), None)
-    plateau = next((p for p in sc["plateaux"] if p["couleur"] == "bleu"), None)
+    cube = next((c for c in sc if c["kind"] == "cube" and c["color"] == "bleu"), None)
+    plateau = next((p for p in sc if p["kind"] == "tray" and p["color"] == "bleu"), None)
     if not cube or not plateau:
         print("ÉCHEC : cube bleu ou plateau bleu introuvable")
         return 1
@@ -42,13 +44,14 @@ def main(scenario: str = "S1") -> int:
 
     print(f"-> déposer sur {plateau['id']} (bleu) à ({plateau['x']}, {plateau['y']})")
     pose = a.deposer_au_point(plateau_id=plateau["id"])
-    print("   dépôt :", pose.get("ok"), [c["couleur"] for c in pose.get("cubes_sur_place", [])])
+    print("   dépôt :", pose.get("ok"), [c["color"] for c in pose.get("cubes_sur_place", [])])
 
-    # vérification finale : un cube bleu est sur le plateau, un de moins ailleurs
+    # vérification finale : un cube bleu est sur le plateau
     final = a.scene()
     sur_plateau = [
-        c for c in final["cubes"]
-        if abs(c["x"] - plateau["x"]) < 0.05 and abs(c["y"] - plateau["y"]) < 0.05 and c["couleur"] == "bleu"
+        c for c in final
+        if c["kind"] == "cube" and c["color"] == "bleu"
+        and abs(c["x"] - plateau["x"]) < 0.05 and abs(c["y"] - plateau["y"]) < 0.05
     ]
     print("vérification : bleus sur le plateau =", len(sur_plateau))
     print("journal :")

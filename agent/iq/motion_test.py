@@ -7,7 +7,7 @@ we can infer conventions (gripper 0 vs 94.9 = closed vs open, etc.).
 import json
 import time
 
-from client import Sandbox
+from agent.iq.client import Sandbox
 
 sb = Sandbox()
 log = []
