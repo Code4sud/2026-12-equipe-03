@@ -17,7 +17,6 @@ import numpy as np
 
 from agent import alignement, calibration, vision
 from agent.sandbox import Sandbox, SandboxError
-from agent.vlm import VLM
 
 # Hauteurs de travail (mètres, repère base_link)
 Z_HAUT = float(os.getenv("Z_HAUT", "0.22"))
@@ -268,10 +267,8 @@ TOOLS = [
 
 
 class Agent:
-    def __init__(self, sandbox: Sandbox | None = None, journal: list | None = None,
-                 vlm: VLM | None = None):
+    def __init__(self, sandbox: Sandbox | None = None, journal: list | None = None):
         self.sandbox = sandbox or Sandbox()
-        self.vlm = vlm or VLM()
         self.journal: list[dict[str, Any]] = journal if journal is not None else []
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": PROMPT_SYSTEME}]
         self.derniere_scene: dict[str, Any] | None = None
@@ -350,38 +347,51 @@ class Agent:
         return {"profondeur": prof, "hauteur_mm": hauteur_mm}
 
     def scene(self, garer: bool = True) -> dict[str, Any]:
-        """Observation de la scène : les 3 caméras passent par le VLM InternVL3."""
+        """Observation de la scène : segmentation locale sur la vue du dessus."""
         if garer:
             self.garer()
             time.sleep(0.4)
         rgb = self.sandbox.top_rgb()
         prof = self.sandbox.top_depth()
-        try:
-            pince = self.sandbox.gripper_rgb()
-        except Exception as e:  # noqa: BLE001
-            self.note("observation", f"caméra pince indisponible ({type(e).__name__}) : observation sur 2 vues")
-            pince = None
+        brutes = vision.segmenter(rgb, prof)
         if self.calibration is None:
             raise RuntimeError("Calibration absente : lance `python -m agent.calibration` une fois.")
         cal = self.calibration
 
-        analyse = vision.observer(self.vlm, rgb, prof, pince, cal=cal)
-        for inc in analyse.get("incertitudes", []):
-            self.note("observation", f"incertitude VLM : {inc}")
-        scene = {
-            "cubes": analyse["cubes"],
-            "plateaux": analyse["plateaux"],
-            "obstacles": analyse.get("obstacles", []),
-            "fond_profondeur": analyse.get("fond_profondeur"),
-            "incertitudes": analyse.get("incertitudes", []),
-            "largeur_image": int(rgb.shape[1]),
-        }
+        cubes, plateaux = [], []
+        tous = brutes["cubes"]
+        # taille relative : le plus petit tiers = petit, le plus grand tiers = grand
+        if tous:
+            aires = sorted(o["aire_px"] for o in tous)
+            mediane = aires[len(aires) // 2]
+        for i, o in enumerate(tous, 1):
+            x, y = calibration.pixel_vers_base(cal, o["pixel"]["u"], o["pixel"]["v"])
+            taille = "grand" if o["aire_px"] > mediane * 1.15 else ("petit" if o["aire_px"] < mediane * 0.85 else "moyen")
+            cubes.append({
+                "id": f"C{i}", "couleur": o["couleur"], "taille": taille,
+                "x": round(x, 3), "y": round(y, 3),
+                "pixel": (round(o["pixel"]["u"]), round(o["pixel"]["v"])),
+                "aire_px": o["aire_px"], "rgb": o.get("rgb"),
+                **self._hauteur(o, brutes.get("fond_profondeur")),
+            })
+        for i, o in enumerate(brutes["plateaux"], 1):
+            x, y = calibration.pixel_vers_base(cal, o["pixel"]["u"], o["pixel"]["v"])
+            plateaux.append({
+                "id": f"P{i}", "couleur": o["couleur"],
+                "x": round(x, 3), "y": round(y, 3),
+                "pixel": (round(o["pixel"]["u"]), round(o["pixel"]["v"])),
+                "aire_px": o["aire_px"], "rgb": o.get("rgb"),
+                **self._hauteur(o, brutes.get("fond_profondeur")),
+            })
+        # ordre gauche -> droite (y ouest-est à l'écran : u croissant)
+        cubes.sort(key=lambda c: c["pixel"][0])
+        plateaux.sort(key=lambda p: p["pixel"][0])
+        for i, c in enumerate(cubes, 1):
+            c["id"] = f"C{i}"
+        for i, p in enumerate(plateaux, 1):
+            p["id"] = f"P{i}"
+        scene = {"cubes": cubes, "plateaux": plateaux, "largeur_image": int(rgb.shape[1])}
         self.derniere_scene = scene
-        self.note(
-            "observation",
-            f"scène (VLM {self.vlm.model}) : {len(scene['cubes'])} cube(s), "
-            f"{len(scene['plateaux'])} plateau(x), {len(scene['obstacles'])} obstacle(s)",
-        )
         return scene
 
     # ---------- actions ----------

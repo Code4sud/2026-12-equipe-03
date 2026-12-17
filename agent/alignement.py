@@ -104,44 +104,31 @@ class ServoVisuel:
         return False
 
     def etalonner(self, x0: float = 0.20, y0: float = 0.0, z: float = 0.10, pas: float = 0.035):
-        """Mesure le jacobien local : de combien la pince bouge dans l'image quand le bras bouge de `pas`.
-
-        Un pas vers +x (ou +y) peut être injoignable près d'un bord de table : on
-        essaie alors le pas inverse avant d'abandonner, et le signe est gardé
-        dans le calcul.
-        """
+        """Mesure le jacobien local : de combien la pince bouge dans l'image quand le bras bouge de 3,5 cm."""
         self._deplacer(x0, y0, z)
         time.sleep(0.35)
         p0 = self.reference.pointe(self.sandbox)
         if p0 is None:
             raise RuntimeError("pince non visible pour étalonner le jacobien")
 
-        def pas_mesure(dx, dy):
-            if not self._deplacer(x0 + dx, y0 + dy, z, essais=2):
-                return None
-            time.sleep(0.35)
-            p = self.reference.pointe(self.sandbox)
-            self._deplacer(x0, y0, z, essais=2)
-            time.sleep(0.3)
-            return p
+        self._deplacer(x0 + pas, y0, z)
+        time.sleep(0.35)
+        p1 = self.reference.pointe(self.sandbox)
+        self._deplacer(x0, y0, z)
+        time.sleep(0.3)
 
-        p1 = pas_mesure(pas, 0.0)
-        sx = 1.0
-        if p1 is None:
-            p1 = pas_mesure(-pas, 0.0)
-            sx = -1.0
-        p2 = pas_mesure(0.0, pas)
-        sy = 1.0
-        if p2 is None:
-            p2 = pas_mesure(0.0, -pas)
-            sy = -1.0
+        self._deplacer(x0, y0 + pas, z)
+        time.sleep(0.35)
+        p2 = self.reference.pointe(self.sandbox)
+        self._deplacer(x0, y0, z)
+        time.sleep(0.3)
 
         if p1 is None or p2 is None:
             raise RuntimeError("pince perdue pendant l'étalonnage du jacobien")
 
         J = np.array([
-            [(p1[0] - p0[0]) / (pas * sx), (p2[0] - p0[0]) / (pas * sy)],
-            [(p1[1] - p0[1]) / (pas * sx), (p2[1] - p0[1]) / (pas * sy)],
+            [(p1[0] - p0[0]) / pas, (p2[0] - p0[0]) / pas],
+            [(p1[1] - p0[1]) / pas, (p2[1] - p0[1]) / pas],
         ], dtype=float)
         determinant = float(np.linalg.det(J))
         if abs(determinant) < 1e-3:
@@ -157,32 +144,11 @@ class ServoVisuel:
     # ---------- asservissement ----------
 
     def viser(self, cible_px, depart, z: float, tol_px: float = 9.0,
-              iterations: int = 8, pas_max: float = 0.03):
-        """Amène la pince sur cible_px (u, v). Retourne (reussi, ecart_px, (x, y)).
-
-        Le jacobien est mesuré SUR PLACE, autour du point de départ : il change
-        beaucoup d'un bout à l'autre de la table et un jacobien pris au centre
-        envoyait la pince hors de portée près des bords. Un pas refusé ne laisse
-        jamais x, y sur une position injoignable.
-        """
+              iterations: int = 7, pas_max: float = 0.05):
+        """Amène la pince sur cible_px (u, v). Retourne (reussi, ecart_px, (x, y))."""
+        if self.jacobien_inverse is None:
+            self.etalonner(z=z)
         x, y = float(depart[0]), float(depart[1])
-        # Le jacobien ne dépend que de la zone et de la hauteur : on le réutilise
-        # s'il a été mesuré assez près, pour ne pas refaire 5 déplacements à
-        # chaque recentrage (et risquer une collision à basse hauteur).
-        proche = (
-            self.jacobien_inverse is not None
-            and self.pose_etalonnage is not None
-            and abs(x - self.pose_etalonnage[0]) < 0.06
-            and abs(y - self.pose_etalonnage[1]) < 0.06
-            and abs(z - self.pose_etalonnage[2]) < 0.08
-        )
-        if not proche:
-            try:
-                self.etalonner(x, y, z, pas=0.02 if z < 0.06 else 0.035)
-            except RuntimeError as e:
-                self.note(f"jacobien local non mesuré ({e}) : on garde le précédent")
-                if self.jacobien_inverse is None:
-                    return False, None, (x, y)
         self._deplacer(x, y, z)
         time.sleep(0.3)
 
@@ -205,15 +171,12 @@ class ServoVisuel:
             norme = float(np.linalg.norm(delta))
             if norme > pas_max:
                 delta = delta * (pas_max / norme)
-            x2, y2 = x + float(delta[0]), y + float(delta[1])
-            if not self._deplacer(x2, y2, z, essais=1):
-                # pas refusé (hors de portée) : demi-pas, sinon on RESTE sur la
-                # dernière position valide (jamais sur la position refusée)
-                x2, y2 = x + float(delta[0]) / 2, y + float(delta[1]) / 2
-                if not self._deplacer(x2, y2, z, essais=1):
-                    self.note(f"visée pas {i + 1} : déplacement refusé, on reste à ({x:.3f}, {y:.3f})")
+            x, y = x + float(delta[0]), y + float(delta[1])
+            if not self._deplacer(x, y, z, essais=1):
+                # on revient à un pas plus prudent (moitié)
+                x, y = x - float(delta[0]) / 2, y - float(delta[1]) / 2
+                if not self._deplacer(x, y, z, essais=1):
                     break
-            x, y = x2, y2
             time.sleep(0.25)
         return False, dernier, (x, y)
 
