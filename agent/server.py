@@ -10,11 +10,12 @@ import base64
 import io
 import json
 import os
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -85,6 +86,61 @@ def image(nom: str):
     buf = io.BytesIO()
     Image.fromarray(arr).save(buf, format="PNG")
     return JSONResponse({"image": base64.b64encode(buf.getvalue()).decode()})
+
+
+FPS = 15  # images par seconde du flux vidéo
+
+
+def _image_jpeg(nom: str) -> bytes:
+    """Une vue de la sandbox en JPEG (top, gripper, depth)."""
+    from PIL import Image
+    import numpy as np
+
+    sb: Sandbox = agent.sandbox
+    if nom == "gripper":
+        arr = sb.gripper_rgb()
+    elif nom == "depth":
+        d = sb.top_depth()
+        arr = (d.astype(float) / max(1, int(d.max())) * 255).astype("uint8")
+    else:
+        arr = sb.top_rgb()
+    buf = io.BytesIO()
+    Image.fromarray(np.asarray(arr)).save(buf, format="JPEG", quality=80)
+    return buf.getvalue()
+
+
+@app.get("/api/flux/{nom}")
+async def flux(nom: str):
+    """Flux MJPEG à 15 images par seconde : top, gripper ou depth."""
+    if nom not in ("top", "gripper", "depth"):
+        raise HTTPException(404, "vue inconnue : top, gripper ou depth")
+    intervalle = 1.0 / FPS
+
+    async def generer():
+        boucle = asyncio.get_running_loop()
+        while True:
+            t0 = boucle.time()
+            try:
+                jpeg = await asyncio.to_thread(_image_jpeg, nom)
+            except Exception:  # noqa: BLE001
+                # caméra indisponible : on garde le flux en vie sans image
+                await asyncio.sleep(intervalle)
+                continue
+            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+            reste = intervalle - (boucle.time() - t0)
+            if reste > 0:
+                await asyncio.sleep(reste)
+
+    return StreamingResponse(
+        generer(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.get("/vues")
+def vues():
+    """Interface légère : les caméras du robot en direct."""
+    return FileResponse(STATIQUE / "vues.html")
 
 
 @app.post("/api/discuter")

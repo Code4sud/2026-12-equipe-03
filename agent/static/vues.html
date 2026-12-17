@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot · vues caméra</title>
+<style>
+  :root {
+    --fond: #0f1115; --surface: #171a21; --surface-2: #1f2430;
+    --texte: #e8eaf0; --att: #98a0b3; --bord: #2b3140;
+    --accent: #4f8cff; --ok: #35c07a; --ko: #ef5b5b;
+    --rayon: 12px; --police: -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --fond: #f5f6f8; --surface: #ffffff; --surface-2: #eef0f4;
+            --texte: #14161c; --att: #5b6377; --bord: #d9dde6; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--police); background: var(--fond); color: var(--texte); }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; border-bottom: 1px solid var(--bord); background: var(--surface);
+    position: sticky; top: 0;
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  .statut { font-size: 12px; color: var(--att); display: flex; align-items: center; gap: 6px; }
+  .pastille { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .pastille.hors { background: var(--ko); }
+  .statut b { color: var(--texte); font-weight: 600; }
+  .grille {
+    display: grid; gap: 14px; padding: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    max-width: 1280px; margin: 0 auto;
+  }
+  .carte {
+    background: var(--surface); border: 1px solid var(--bord); border-radius: var(--rayon);
+    overflow: hidden; display: flex; flex-direction: column;
+  }
+  .carte h2 {
+    font-size: 13px; margin: 0; padding: 10px 12px; display: flex; align-items: center;
+    gap: 8px; border-bottom: 1px solid var(--bord);
+  }
+  .carte h2 .bloc { width: 8px; height: 8px; border-radius: 2px; }
+  .carte h2 .legende { font-size: 11px; color: var(--att); margin-left: auto; }
+  .carte canvas {
+    display: block; width: 100%; aspect-ratio: 16 / 9;
+    background: var(--surface-2); cursor: zoom-in;
+  }
+  .carte.pince canvas { aspect-ratio: 4 / 3; }
+  .carte .pied {
+    font-size: 11px; color: var(--att); padding: 8px 12px;
+    border-top: 1px solid var(--bord); display: flex; gap: 10px;
+  }
+  .carte .pied .fps { margin-left: auto; color: var(--ok); font-variant-numeric: tabular-nums; }
+  .carte.agrandie {
+    position: fixed; inset: 16px; z-index: 40; margin: 0;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, .45);
+    border-radius: var(--rayon); backdrop-filter: blur(6px); display: flex;
+  }
+  .carte.agrandie canvas { aspect-ratio: auto; flex: 1; height: 0; cursor: zoom-out; }
+  body.voile > header, body.voile > .grille > .carte:not(.agrandie) { opacity: .35; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+         background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Robot SO101F · vues caméra</h1>
+  <div class="spacer"></div>
+  <div class="statut">
+    <span class="pastille" id="pastille"></span>
+    <span id="statut">~</span>
+  </div>
+</header>
+
+<div class="grille">
+  <div class="carte" data-vue="top">
+    <h2><span class="bloc" style="background: var(--accent)"></span>Vue du dessus
+      <span class="legende">caméra RGB 1280×720</span></h2>
+    <canvas></canvas>
+    <div class="pied"><code>/api/flux/top</code><span class="fps">— i/s</span></div>
+  </div>
+
+  <div class="carte pince" data-vue="gripper">
+    <h2><span class="bloc" style="background: var(--ok)"></span>Caméra de la pince
+      <span class="legende">caméra RGB 800×600</span></h2>
+    <canvas></canvas>
+    <div class="pied"><code>/api/flux/gripper</code><span class="fps">— i/s</span></div>
+  </div>
+
+  <div class="carte" data-vue="depth">
+    <h2><span class="bloc" style="background: var(--att)"></span>Profondeur (vue du dessus)
+      <span class="legende">carte de profondeur</span></h2>
+    <canvas></canvas>
+    <div class="pied"><code>/api/flux/depth</code><span class="fps">— i/s</span></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function majStatut() {
+  fetch("/api/etat").then((r) => r.json()).then((st) => {
+    if (st.erreur) throw new Error(st.erreur);
+    const d = st.so101f || st;
+    const p = d.pose ? d.pose.data : d.pose;
+    $("statut").textContent =
+      `connecté · x=${p.x.toFixed(3)} y=${p.y.toFixed(3)} z=${p.z.toFixed(3)}`;
+    $("pastille").className = "pastille";
+  }).catch(() => {
+    $("statut").textContent = "sandbox indisponible";
+    $("pastille").className = "pastille hors";
+  });
+}
+
+// ---- Flux MJPEG décodé image par image (le débit affiché est celui réellement reçu) ----
+
+function chercher(buf, marque, debut) {
+  for (let i = debut; i + 1 < buf.length; i++) {
+    if (buf[i] === marque[0] && buf[i + 1] === marque[1]) return i;
+  }
+  return -1;
+}
+
+// Isole les trames JPEG (FFD8 … FFD9) du tampon : rend les trames trouvées et les octets qui restent.
+function decouper(buf) {
+  const trames = [];
+  let d = 0;
+  for (;;) {
+    const i = chercher(buf, [0xff, 0xd8], d);
+    const reste = i < 0
+      ? buf.subarray(Math.max(0, buf.length - 1))
+      : null;
+    if (i < 0) return { trames, reste };
+    const j = chercher(buf, [0xff, 0xd9], i + 2);
+    if (j < 0) return { trames, reste: buf.subarray(i) };
+    trames.push(buf.subarray(i, j + 2));
+    d = j + 2;
+  }
+}
+
+function lire(carte) {
+  const nom = carte.dataset.vue;
+  const canvas = carte.querySelector("canvas");
+  const fil = carte.querySelector(".pied .fps");
+  const ctx = canvas.getContext("2d");
+  let recus = 0;
+  setInterval(() => {
+    fil.textContent = `${recus} i/s`;
+    recus = 0;
+  }, 1000);
+
+  (async function boucle() {
+    while (true) {
+      try {
+        const r = await fetch(`/api/flux/${nom}`);
+        if (!r.ok || !r.body) throw new Error("flux refusé");
+        const lecteur = r.body.getReader();
+        let reste = new Uint8Array(0);
+        for (;;) {
+          const { done, value } = await lecteur.read();
+          if (done) break;
+          const buf = new Uint8Array(reste.length + value.length);
+          buf.set(reste); buf.set(value, reste.length);
+          const { trames, reste: queue } = decouper(buf);
+          reste = queue;
+          for (const trame of trames) {
+            const bmp = await createImageBitmap(new Blob([trame], { type: "image/jpeg" }));
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+              canvas.width = bmp.width; canvas.height = bmp.height;
+            }
+            ctx.drawImage(bmp, 0, 0);
+            bmp.close();
+            recus += 1;
+          }
+        }
+      } catch (e) {
+        // capsule indisponible : on garde la page vivante et on réessaie
+      }
+      await new Promise((ok) => setTimeout(ok, 2000));
+    }
+  })();
+}
+
+for (const carte of document.querySelectorAll(".carte")) lire(carte);
+
+// Agrandissement : un clic sur la vue la met en plein écran (recliquer ou Échap pour fermer).
+function basculer(carte) {
+  const ouverte = carte.classList.toggle("agrandie");
+  document.body.classList.toggle("voile", ouverte);
+}
+for (const carte of document.querySelectorAll(".carte")) {
+  carte.querySelector("canvas").addEventListener("click", () => basculer(carte));
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const ouverte = document.querySelector(".carte.agrandie");
+  if (ouverte) basculer(ouverte);
+});
+
+majStatut();
+setInterval(majStatut, 4000);
+</script>
+</body>
+</html>
