@@ -23,8 +23,8 @@ SYSTEM_PROMPT = """Vous etes PAIPER-AGENT, le cerveau decisionnaire d'un bras
 robotique 6 axes (SO-101F) dans un espace de travail simule.
 
 A chaque tour vous recevez un JSON avec "instruction" (mission en francais),
-"scene" (objets visibles : id, kind cube|tray, color, size small|large,
-position), "held" (id de l'objet tenu ou null), "history" (actions deja
+"scene" (objets visibles : id, kind cube|tray, color, size petit|moyen|grand,
+x et y en metres), "held" (id de l'objet tenu ou null), "history" (actions deja
 executees et leurs verifications), "failure" (rapport du dernier echec ou
 null).
 

@@ -1,10 +1,10 @@
 {
-  "nom": "Nom du projet",
-  "pitch": "Une phrase qui dit ce que fait le projet.",
-  "description": "Premier paragraphe : le problème que vous résolvez.\n\nDeuxième paragraphe : comment ça marche, et ce que vous avez construit en trois jours.",
+  "nom": "PAIPER Agent — le bras qui comprend le français",
+  "pitch": "Un agent IA pilote un bras robotique simulé depuis un chat en langage naturel.",
+  "description": "Piloter un bras robotique demande aujourd'hui de coder ses trajectoires ou de former un opérateur. Les ateliers et les PME qui récupèrent une tâche de manipulation ponctuelle n'ont ni l'un ni l'autre.\n\nNous avons construit PAIPER-AGENT : on dit « Dépose le cube bleu sur le plateau bleu » dans un chat, un agent Oreus observe la scène par la caméra du dessus, décide d'actions structurées (saisir, déposer, vérifier), et Python les exécute sur un bras SO-101F simulé avec asservissement visuel, puis vérifie le résultat. Chaque décision, commande et vérification est journalisée et visible en direct dans une interface web (flux caméra, état du robot, conversation).",
   "ecoles": ["École Ri7", "Simplon"],
-  "stack": ["HTML", "JavaScript"],
+  "stack": ["Python", "FastAPI", "Oreus Studio / Inference API", "HTML", "JavaScript"],
   "demo": "",
   "video": "",
-  "captures": []
+  "captures": ["captures/scene-annotated.png", "captures/depth-color.png", "captures/gripper-cam.png"]
 }

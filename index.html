@@ -3,10 +3,105 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Équipe 03 — Hackathon IA Code4Sud × Oreus</title>
+  <title>PAIPER Agent — Équipe 03 · Hackathon IA Code4Sud × Oreus</title>
+  <style>
+    :root {
+      --fond: #0f1115; --surface: #171a21; --surface-2: #1f2430;
+      --texte: #e8eaf0; --att: #98a0b3; --bord: #2b3140;
+      --accent: #4f8cff; --ok: #35c07a;
+      --rayon: 12px; --rayon-petit: 4px;
+      --police: -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root { --fond: #f5f6f8; --surface: #fff; --surface-2: #eef0f4;
+              --texte: #14161c; --att: #5b6377; --bord: #d9dde6; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--fond); color: var(--texte);
+           font-family: var(--police); line-height: 1.55; }
+    .conteneur { max-width: 880px; margin: 0 auto; padding: 48px 24px 64px; }
+    h1 { font-size: clamp(26px, 5vw, 40px); margin: 0 0 8px; line-height: 1.15; }
+    h2 { font-size: 20px; margin: 40px 0 12px; }
+    .pitch { font-size: 18px; color: var(--att); margin: 0 0 32px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 32px; }
+    .badge { font-size: 12px; padding: 4px 12px; border: 1px solid var(--bord);
+             border-radius: 999px; background: var(--surface); color: var(--att); }
+    .chaine { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+    .etape { background: var(--surface); border: 1px solid var(--bord); border-radius: var(--rayon);
+             padding: 16px; font-size: 14px; }
+    .etape b { display: block; margin-bottom: 4px; }
+    .etape .num { color: var(--accent); font-size: 12px; }
+    ul { padding-left: 20px; }
+    li { margin: 6px 0; }
+    .galerie { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+    .galerie figure { margin: 0; background: var(--surface); border: 1px solid var(--bord);
+                      border-radius: var(--rayon); overflow: hidden; }
+    .galerie img { width: 100%; display: block; }
+    .galerie figcaption { font-size: 12px; color: var(--att); padding: 10px 12px; }
+    .video { aspect-ratio: 16/9; background: var(--surface-2); border: 1px dashed var(--bord);
+             border-radius: var(--rayon); display: flex; align-items: center; justify-content: center;
+             color: var(--att); font-size: 14px; }
+    footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--bord);
+             font-size: 13px; color: var(--att); }
+    code { background: var(--surface-2); padding: 2px 6px; border-radius: var(--rayon-petit); font-size: 13px; }
+  </style>
 </head>
 <body>
-  <h1>Page de départ de l'équipe 03</h1>
-  <p>Remplacez cette page par votre projet. Elle est publiée automatiquement sur GitHub Pages.</p>
+  <div class="conteneur">
+    <h1>PAIPER Agent — le bras qui comprend le français</h1>
+    <p class="pitch">Un agent IA pilote un bras robotique simulé depuis un chat en langage naturel.</p>
+    <div class="badges">
+      <span class="badge">Hackathon IA Code4Sud × Oreus</span>
+      <span class="badge">Équipe 03 · École Ri7 × Simplon</span>
+      <span class="badge">Python · FastAPI · Oreus Studio</span>
+    </div>
+
+    <h2>Le problème</h2>
+    <p>Piloter un bras robotique demande aujourd'hui de coder ses trajectoires ou de former un
+    opérateur. Les ateliers et les PME qui récupèrent une tâche de manipulation ponctuelle
+    n'ont ni l'un ni l'autre.</p>
+
+    <h2>Comment ça marche</h2>
+    <p>On dépose le cube bleu sur le plateau bleu → on l'écrit dans le chat. L'agent Oreus
+    <b>PAIPER-AGENT</b> observe la scène par la caméra du dessus, décide d'actions structurées,
+    Python les exécute sur un bras SO-101F simulé avec asservissement visuel, puis vérifie
+    le résultat. Chaque étape est journalisée et visible en direct.</p>
+    <div class="chaine">
+      <div class="etape"><b><span class="num">1 ·</span> Perception</b>La caméra du dessus segmente la scène : cubes et plateaux, couleur, taille, position en mètres (calibration).</div>
+      <div class="etape"><b><span class="num">2 ·</span> Décision</b>L'agent Oreus (PAIPER-AGENT, construit dans Oreus Studio) reçoit la scène + la consigne et renvoie une action JSON : saisir, déposer, vérifier…</div>
+      <div class="etape"><b><span class="num">3 ·</span> Exécution</b>Python traduit l'action en mouvements : asservissement visuel en boucle fermée, descente en prise contrôlée par l'angle de pince.</div>
+      <div class="etape"><b><span class="num">4 ·</span> Vérification</b>Nouvelle perception : le cube est-il bien déposé ? Si non, le rapport d'échec repart à l'agent qui recorrige son plan.</div>
+    </div>
+
+    <h2>Captures</h2>
+    <div class="galerie">
+      <figure>
+        <img src="captures/scene-annotated.png" alt="Scène segmentée : cubes et plateaux annotés par la perception">
+        <figcaption>Perception : cubes (C) et plateaux (P) détectés et annotés depuis la vue du dessus.</figcaption>
+      </figure>
+      <figure>
+        <img src="captures/depth-color.png" alt="Carte de profondeur colorisée de la scène">
+        <figcaption>Carte de profondeur du dessus, utilisée pour séparer les objets du plan de travail.</figcaption>
+      </figure>
+      <figure>
+        <img src="captures/gripper-cam.png" alt="Vue de la caméra montée sur la pince">
+        <figcaption>Caméra de la pince : le second point de vue de l'agent pendant la saisie.</figcaption>
+      </figure>
+    </div>
+
+    <h2>Démo vidéo</h2>
+    <div class="video">video.mp4 — dépôt prévu à la racine du dépôt</div>
+
+    <h2>Ce que voit le jury</h2>
+    <ul>
+      <li><b>Plan d'action</b> : les décisions de l'agent sont prises en amont et traçables, une action par tour, jamais de coordonnées inventées.</li>
+      <li><b>Explainabilité</b> : chaque observation, décision, commande et vérification est journalisée et affichée dans l'interface web.</li>
+      <li><b>Autonomie</b> : ambiguïté détectée (deux cubes bleus…) → l'agent pose une question au lieu de deviner ; échec → il reçoit le rapport et recorrige.</li>
+    </ul>
+
+    <footer>
+      Équipe 03 — Code4Sud × Oreus, décembre 2026 · Code : <code>agent/iq/</code> (client sandbox, perception, alignement, calibration, client Oreus) · <code>agent/agent.py</code> (boucle observe → décide → agit → vérifie) · interface : <code>python -m agent.server</code>
+    </footer>
+  </div>
 </body>
 </html>

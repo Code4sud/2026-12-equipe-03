@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot · vues caméra + agent</title>
+<style>
+  /* ---- Jetons (cf. Jay/DESIGN.md) : couleurs, espacements, rayons, textes.
+     Rien d'autre n'est en dur : les valeurs de style pointent var(--...).
+     Échelle d'espacement 4/8/12/16/24/32/48, trois rayons (4/8/12 + cercle),
+     six styles de texte (h1, étiquette, texte, valeur, petit, mono). ---- */
+  :root {
+    --fond: #0f1115; --surface: #171a21; --surface-2: #1f2430;
+    --texte: #e8eaf0; --att: #98a0b3; --bord: #2b3140;
+    --accent: #4f8cff; --ok: #35c07a; --ko: #ef5b5b;
+    --sur-accent: #fff;
+    --erreur-fond: #3a1d1d; --erreur-texte: #ffb4b4;
+    --ombre-agrandie: 0 24px 64px rgba(0, 0, 0, .45);
+
+    --espace-1: 4px; --espace-2: 8px; --espace-3: 12px; --espace-4: 16px;
+    --espace-5: 24px; --espace-6: 32px; --espace-7: 48px;
+
+    --rayon-petit: 4px; --rayon-moyen: 8px; --rayon-grand: 12px; --rayon-cercle: 50%;
+
+    --police: -apple-system, "Segoe UI", Roboto, sans-serif;
+    --police-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --t-h1: 600 15px/1.2 var(--police);
+    --t-etiquette: 600 13px/1.3 var(--police);
+    --t-texte: 400 13.5px/1.45 var(--police);
+    --t-valeur: 400 12.5px/1.5 var(--police);
+    --t-petit: 400 11px/1.4 var(--police);
+    --t-mono: 400 11px/1.4 var(--police-mono);
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --fond: #f5f6f8; --surface: #ffffff; --surface-2: #eef0f4;
+            --texte: #14161c; --att: #5b6377; --bord: #d9dde6; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: var(--police); background: var(--fond); color: var(--texte);
+    display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto minmax(0, 1fr);
+    height: 100vh;
+  }
+  header {
+    grid-column: 1 / -1; display: flex; align-items: center; gap: var(--espace-3);
+    padding: var(--espace-3) var(--espace-4); border-bottom: 1px solid var(--bord); background: var(--surface);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font: var(--t-h1); margin: 0; }
+  header .spacer { flex: 1; }
+  .statut { font: var(--t-valeur); color: var(--att); display: flex; align-items: center; gap: var(--espace-2); }
+  .pastille { width: 8px; height: 8px; border-radius: var(--rayon-cercle); background: var(--ok); }
+  .pastille.hors { background: var(--ko); }
+  button, textarea { font: inherit; color: inherit; }
+  button {
+    background: var(--surface-2); border: 1px solid var(--bord); border-radius: var(--rayon-moyen);
+    padding: var(--espace-2) var(--espace-3); cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.principal { background: var(--accent); border-color: var(--accent); color: var(--sur-accent); }
+  button:disabled { opacity: .6; cursor: default; }
+
+  /* ---- vues caméra ---- */
+  main {
+    display: grid; gap: var(--espace-4); padding: var(--espace-4); min-height: 0; overflow: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+  }
+  .carte {
+    background: var(--surface); border: 1px solid var(--bord); border-radius: var(--rayon-grand);
+    overflow: hidden; display: flex; flex-direction: column;
+  }
+  .carte h2 {
+    font: var(--t-etiquette); margin: 0; padding: var(--espace-3); display: flex; align-items: center;
+    gap: var(--espace-2); border-bottom: 1px solid var(--bord);
+  }
+  .carte h2 .bloc { width: 8px; height: 8px; border-radius: var(--rayon-petit); }
+  .carte h2 .legende { font: var(--t-petit); color: var(--att); margin-left: auto; }
+  .carte canvas {
+    display: block; width: 100%; aspect-ratio: 16 / 9;
+    background: var(--surface-2); cursor: zoom-in;
+  }
+  .carte.pince canvas { aspect-ratio: 4 / 3; }
+  .carte .pied {
+    font: var(--t-petit); color: var(--att); padding: var(--espace-2) var(--espace-3);
+    border-top: 1px solid var(--bord); display: flex; gap: var(--espace-3);
+  }
+  .carte .pied .fps { margin-left: auto; color: var(--ok); font-variant-numeric: tabular-nums; }
+  .carte.agrandie {
+    position: fixed; inset: var(--espace-4); z-index: 40; margin: 0;
+    box-shadow: var(--ombre-agrandie);
+    border-radius: var(--rayon-grand); backdrop-filter: blur(6px); display: flex;
+  }
+  .carte.agrandie canvas { aspect-ratio: auto; flex: 1; height: 0; cursor: zoom-out; }
+  body.voile > header, body.voile > aside, body.voile > .carte:not(.agrandie) { opacity: .35; }
+  code { font: var(--t-mono);
+         background: var(--surface-2); padding: 0 var(--espace-1); border-radius: var(--rayon-petit); }
+
+  /* ---- état du robot ---- */
+  .etat {
+    grid-column: 1 / -1;
+    display: grid; gap: var(--espace-3) var(--espace-5);
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  }
+  .etat .groupe { display: flex; flex-direction: column; gap: var(--espace-1); min-width: 0; }
+  .etat .titre {
+    font: var(--t-petit); text-transform: uppercase; letter-spacing: .04em; color: var(--att);
+  }
+  .etat .valeur {
+    font: var(--t-valeur); font-variant-numeric: tabular-nums;
+  }
+  .etat .valeur .ko { color: var(--ko); }
+  .etat .valeur .ok { color: var(--ok); }
+  .carte .pied .heure { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .carte .pied .fps { min-width: 38px; text-align: right; }
+
+  /* ---- conversation ---- */
+  aside {
+    border-left: 1px solid var(--bord); background: var(--surface);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  aside h2 {
+    font: var(--t-etiquette); margin: 0; padding: var(--espace-3) var(--espace-4); border-bottom: 1px solid var(--bord);
+    display: flex; align-items: center; gap: var(--espace-2);
+  }
+  aside h2 .spacer { flex: 1; }
+  aside h2 button { padding: var(--espace-1) var(--espace-3); font: var(--t-valeur); }
+  .fil { flex: 1; overflow-y: auto; padding: var(--espace-4); display: flex; flex-direction: column; gap: var(--espace-3); }
+  .bulle {
+    max-width: 88%; padding: var(--espace-3); border-radius: var(--rayon-grand); white-space: pre-wrap;
+    font: var(--t-texte);
+  }
+  .moi { align-self: flex-end; background: var(--accent); color: var(--sur-accent); }
+  .lui { align-self: flex-start; background: var(--surface-2); }
+  .erreur { align-self: flex-start; background: var(--erreur-fond); color: var(--erreur-texte); }
+  .attente { color: var(--att); font-style: italic; }
+  .vide { font: var(--t-valeur); color: var(--att); text-align: center; margin-top: var(--espace-6); }
+  .compose {
+    display: flex; gap: var(--espace-2); padding: var(--espace-3); border-top: 1px solid var(--bord); align-items: flex-end;
+  }
+  .compose textarea {
+    flex: 1; resize: none; min-height: 44px; overflow: hidden;
+    background: var(--surface-2);
+    border: 1px solid var(--bord); border-radius: var(--rayon-moyen); padding: var(--espace-3);
+    font: var(--t-texte);
+  }
+
+  @media (max-width: 1080px) {
+    body { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; }
+    main { grid-template-columns: 1fr; overflow: visible; }
+    aside { border-left: none; border-top: 1px solid var(--bord); height: 70vh; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Robot SO101F · vues caméra + agent</h1>
+  <div class="spacer"></div>
+  <div class="statut">
+    <span class="pastille" id="pastille"></span>
+    <span id="statut">~</span>
+  </div>
+</header>
+
+<main>
+  <section class="etat" id="etat-robot">
+    <div class="groupe"><div class="titre">Connexion</div>
+      <div class="valeur" id="etat-lien">~</div></div>
+    <div class="groupe"><div class="titre">Pose de la pince (m)</div>
+      <div class="valeur" id="etat-pose">~</div></div>
+    <div class="groupe"><div class="titre">Orientation (°)</div>
+      <div class="valeur" id="etat-orient">~</div></div>
+    <div class="groupe"><div class="titre">Joints (°)</div>
+      <div class="valeur" id="etat-joints">~</div></div>
+    <div class="groupe"><div class="titre">Pince (°)</div>
+      <div class="valeur" id="etat-pince">~</div></div>
+    <div class="groupe"><div class="titre">Mouvement</div>
+      <div class="valeur" id="etat-mouvement">~</div></div>
+  </section>
+
+  <div class="carte" data-vue="top">
+    <h2><span class="bloc" style="background: var(--accent)"></span>Vue du dessus
+      <span class="legende">caméra RGB 1280×720</span></h2>
+    <canvas></canvas>
+    <div class="pied"><code>/api/flux/top</code><span class="fps">— i/s</span>
+      <span class="heure" title="Heure de la dernière image reçue">aucune image reçue</span></div>
+  </div>
+
+  <div class="carte pince" data-vue="gripper">
+    <h2><span class="bloc" style="background: var(--ok)"></span>Caméra de la pince
+      <span class="legende">caméra RGB 800×600</span></h2>
+    <canvas></canvas>
+    <div class="pied"><code>/api/flux/gripper</code><span class="fps">— i/s</span>
+      <span class="heure" title="Heure de la dernière image reçue">aucune image reçue</span></div>
+  </div>
+</main>
+
+<aside>
+  <h2>Conversation avec l'agent
+    <span class="spacer"></span>
+    <button id="nouvelle" title="Repartir de zéro">Nouvelle conversation</button>
+  </h2>
+  <div class="fil" id="fil">
+    <div class="vide">Aucune conversation pour le moment.</div>
+  </div>
+  <div class="compose">
+    <textarea id="texte" placeholder="Ex. : Dépose le cube bleu sur le plateau bleu."></textarea>
+    <button class="principal" id="envoyer">Envoyer</button>
+  </div>
+</aside>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function jget(url) { const r = await fetch(url); return r.json(); }
+async function jpost(url, corps) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: corps ? JSON.stringify(corps) : undefined,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+  return d;
+}
+
+function majStatut() {
+  fetch("/api/etat").then((r) => r.json()).then((st) => {
+    if (st.erreur) throw new Error(st.erreur);
+    const d = st.so101f || st;
+    const p = d.pose ? d.pose.data : d.pose;
+    const cl = (v, n) => (v === undefined || v === null ? "—" : v.toFixed(n));
+    // bandeau d'état : connexion, pose, orientation, joints, pince, mouvement
+    const lien = d.status || {};
+    $("etat-lien").innerHTML = lien.connected === false
+      ? `<span class="ko">déconnecté${lien.mode ? " · " + lien.mode : ""}</span>`
+      : `<span class="ok">connecté</span>${lien.mode ? " · " + lien.mode : ""}`;
+    $("etat-pose").textContent =
+      `x=${cl(p.x, 3)} y=${cl(p.y, 3)} z=${cl(p.z, 3)}`;
+    $("etat-orient").textContent =
+      `roulis=${cl(p.roll, 1)} tangage=${cl(p.pitch, 1)} lacet=${cl(p.yaw, 1)}`;
+    const jt = d.joints ? d.joints.data : {};
+    $("etat-joints").textContent =
+      `ép.=${cl(jt.shoulder_pan, 1)} épaule=${cl(jt.shoulder_lift, 1)} coude=${cl(jt.elbow_flex, 1)} poignet=${cl(jt.wrist_flex, 1)} rotation=${cl(jt.wrist_roll, 1)}`;
+    $("etat-pince").textContent = `ouverture=${cl(jt.gripper, 1)}`;
+    const mv = d.move ? d.move.data : {};
+    $("etat-mouvement").innerHTML = mv.moving
+      ? `<span class="ok">en mouvement</span>${mv.state ? " · " + mv.state : ""}`
+      : (mv.state ? mv.state : "au repos") + (mv.error_message ? ` · <span class="ko">${mv.error_message}</span>` : "");
+    $("statut").textContent =
+      `connecté · x=${p.x.toFixed(3)} y=${p.y.toFixed(3)} z=${p.z.toFixed(3)}`;
+    $("pastille").className = "pastille";
+  }).catch(() => {
+    $("statut").textContent = "sandbox indisponible";
+    $("pastille").className = "pastille hors";
+    $("etat-lien").innerHTML = `<span class="ko">sandbox indisponible</span>`;
+  });
+}
+
+// ---- Flux MJPEG décodé image par image (le débit affiché est celui réellement reçu) ----
+
+function chercher(buf, marque, debut) {
+  for (let i = debut; i + 1 < buf.length; i++) {
+    if (buf[i] === marque[0] && buf[i + 1] === marque[1]) return i;
+  }
+  return -1;
+}
+
+// Isole les trames JPEG (FFD8 … FFD9) du tampon : rend les trames trouvées et les octets qui restent.
+function decouper(buf) {
+  const trames = [];
+  let d = 0;
+  for (;;) {
+    const i = chercher(buf, [0xff, 0xd8], d);
+    if (i < 0) return { trames, reste: buf.subarray(Math.max(0, buf.length - 1)) };
+    const j = chercher(buf, [0xff, 0xd9], i + 2);
+    if (j < 0) return { trames, reste: buf.subarray(i) };
+    trames.push(buf.subarray(i, j + 2));
+    d = j + 2;
+  }
+}
+
+function lire(carte) {
+  const nom = carte.dataset.vue;
+  const canvas = carte.querySelector("canvas");
+  const fil = carte.querySelector(".pied .fps");
+  const heure = carte.querySelector(".pied .heure");
+  const ctx = canvas.getContext("2d");
+  let recus = 0;
+  setInterval(() => {
+    fil.textContent = `${recus} i/s`;
+    recus = 0;
+  }, 1000);
+
+  (async function boucle() {
+    while (true) {
+      try {
+        const r = await fetch(`/api/flux/${nom}`);
+        if (!r.ok || !r.body) throw new Error("flux refusé");
+        const lecteur = r.body.getReader();
+        let reste = new Uint8Array(0);
+        for (;;) {
+          const { done, value } = await lecteur.read();
+          if (done) break;
+          const buf = new Uint8Array(reste.length + value.length);
+          buf.set(reste); buf.set(value, reste.length);
+          const { trames, reste: queue } = decouper(buf);
+          reste = queue;
+          for (const trame of trames) {
+            const bmp = await createImageBitmap(new Blob([trame], { type: "image/jpeg" }));
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+              canvas.width = bmp.width; canvas.height = bmp.height;
+            }
+            ctx.drawImage(bmp, 0, 0);
+            bmp.close();
+            recus += 1;
+            heure.textContent = "dernière image " + new Date().toLocaleTimeString("fr-FR");
+          }
+        }
+      } catch (e) {
+        // capsule indisponible : on garde la page vivante et on réessaie
+      }
+      await new Promise((ok) => setTimeout(ok, 2000));
+    }
+  })();
+}
+
+for (const carte of document.querySelectorAll(".carte")) lire(carte);
+
+// Agrandissement : un clic sur la vue la met en plein écran (recliquer ou Échap pour fermer).
+function basculer(carte) {
+  const ouverte = carte.classList.toggle("agrandie");
+  document.body.classList.toggle("voile", ouverte);
+}
+for (const carte of document.querySelectorAll(".carte")) {
+  carte.querySelector("canvas").addEventListener("click", () => basculer(carte));
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const ouverte = document.querySelector(".carte.agrandie");
+  if (ouverte) basculer(ouverte);
+});
+
+// ---- Conversation avec l'agent ----
+
+function bulle(texte, classe) {
+  $("fil").querySelector(".vide")?.remove();
+  const d = document.createElement("div");
+  d.className = "bulle " + classe;
+  d.textContent = texte;
+  $("fil").appendChild(d);
+  $("fil").scrollTop = $("fil").scrollHeight;
+  return d;
+}
+
+// La conversation vient du journal de l'agent : utilisateur -> moi, réponse -> lui.
+function dessinerConversation(journal) {
+  const fil = $("fil");
+  fil.innerHTML = "";
+  const echanges = (journal || []).filter(
+    (l) => l.genre === "utilisateur" || l.genre === "reponse",
+  );
+  for (const l of echanges) bulle(l.texte, l.genre === "utilisateur" ? "moi" : "lui");
+  if (!echanges.length) {
+    const d = document.createElement("div");
+    d.className = "vide";
+    d.textContent = "Aucune conversation pour le moment.";
+    fil.appendChild(d);
+  }
+  fil.scrollTop = fil.scrollHeight;
+}
+
+async function majConversation() {
+  try {
+    const j = await jget("/api/journal");
+    if (!enCours) dessinerConversation(j.journal || []);
+  } catch (e) { /* le service peut être occupé, on réessaiera */ }
+}
+
+let enCours = false;
+
+function majBouton() {
+  $("envoyer").disabled = enCours;
+  $("envoyer").textContent = enCours ? "…" : "Envoyer";
+}
+
+async function envoyer() {
+  const texte = $("texte").value.trim();
+  if (!texte || enCours) return;
+  $("texte").value = "";
+  ajusterZone();
+  bulle(texte, "moi");
+  enCours = true;
+  majBouton();
+  const attente = bulle("l'agent réfléchit…", "lui attente");
+  try {
+    const d = await jpost("/api/discuter", { texte });
+    attente.remove();
+    bulle(d.reponse, "lui");
+  } catch (e) {
+    attente.remove();
+    bulle("Erreur : " + e.message, "erreur");
+  } finally {
+    enCours = false;
+    majBouton();
+    $("texte").focus();
+    majConversation();
+  }
+}
+
+$("envoyer").onclick = envoyer;
+
+// La zone de texte grandit avec son contenu : jamais de barre de défilement interne.
+function ajusterZone() {
+  const z = $("texte");
+  z.style.height = "auto";
+  z.style.height = z.scrollHeight + "px";
+}
+$("texte").addEventListener("input", ajusterZone);
+ajusterZone();
+
+$("texte").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); envoyer(); }
+});
+$("nouvelle").onclick = async () => {
+  try {
+    await jpost("/api/reinitialiser");
+    dessinerConversation([]);
+    $("texte").focus();
+  } catch (e) {
+    bulle("Erreur : " + e.message, "erreur");
+  }
+};
+
+majStatut();
+setInterval(majStatut, 4000);
+majConversation();
+setInterval(majConversation, 5000);
+</script>
+</body>
+</html>
