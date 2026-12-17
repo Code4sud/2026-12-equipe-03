@@ -1,0 +1,68 @@
+{
+  "image_size": [
+    1280,
+    720
+  ],
+  "objects": [
+    {
+      "area_px": 10302,
+      "cx": 691.0,
+      "cy": 262.5,
+      "bbox": [
+        641,
+        212,
+        741,
+        313
+      ],
+      "color": "blue",
+      "mean_depth_raw": 1007.2,
+      "height_mm": 2.0,
+      "kind": "plateau"
+    },
+    {
+      "area_px": 739,
+      "cx": 789.9553450608931,
+      "cy": 550.5507442489851,
+      "bbox": [
+        777,
+        537,
+        803,
+        564
+      ],
+      "color": "red",
+      "mean_depth_raw": 992.8,
+      "height_mm": 25.0,
+      "kind": "cube"
+    },
+    {
+      "area_px": 670,
+      "cx": 486.46119402985073,
+      "cy": 386.46567164179106,
+      "bbox": [
+        473,
+        375,
+        500,
+        398
+      ],
+      "color": "blue",
+      "mean_depth_raw": 991.7,
+      "height_mm": 25.0,
+      "kind": "cube"
+    },
+    {
+      "area_px": 646,
+      "cx": 519.5,
+      "cy": 321.0,
+      "bbox": [
+        507,
+        309,
+        532,
+        333
+      ],
+      "color": "yellow",
+      "mean_depth_raw": 991.8,
+      "height_mm": 25.0,
+      "kind": "cube"
+    }
+  ]
+}
