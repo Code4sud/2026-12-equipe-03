@@ -38,6 +38,30 @@ def _hsv(rgb: np.ndarray):
     return teinte, sat, mx
 
 
+def pixel_objet_proche(rgb: np.ndarray, couleur_rgb, u0: float, v0: float, fenetre: int = 70):
+    """Pixel du plus gros groupe de pixels de la couleur donnee, dans une fenetre.
+
+    Mesure LOCALE : elle ne depend que des pixels voisins, donc elle annule
+    l'erreur globale de la calibration quand on la compare a la pince, mesuree
+    de la meme facon au meme endroit.
+    """
+    h, w = rgb.shape[:2]
+    u_lo, u_hi = max(0, int(u0) - fenetre), min(w, int(u0) + fenetre)
+    v_lo, v_hi = max(0, int(v0) - fenetre), min(h, int(v0) + fenetre)
+    zone = rgb[v_lo:v_hi, u_lo:u_hi].astype(int)
+    distance = np.abs(zone - np.array(couleur_rgb, dtype=int)).sum(axis=2)
+    m = distance < 110
+    if m.sum() < 25:
+        return None
+    labels, n = ndimage.label(m)
+    if n == 0:
+        return None
+    tailles = ndimage.sum(m, labels, range(1, n + 1))
+    plus_gros = int(np.argmax(tailles)) + 1
+    ys, xs = np.nonzero(labels == plus_gros)
+    return float(xs.mean() + u_lo), float(ys.mean() + v_lo)
+
+
 def nom_couleur(rgb_moyen) -> str:
     """Nomme une couleur à partir de son RGB moyen (rouge, bleu, jaune, vert...)."""
     r, g, b = [float(c) / 255.0 for c in rgb_moyen]
