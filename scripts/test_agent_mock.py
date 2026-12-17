@@ -110,7 +110,7 @@ def main() -> int:
 
     fake_sb = FakeSandbox()
     fake_oreus = FakeOreus()
-    a = Agent(sandbox=fake_sb, oreus=fake_oreus)
+    a = Agent(sandbox=fake_sb, oreus=fake_oreus, servo=False)  # pas de vraie caméra en mock
     a.calibration = cal
 
     reponse = a.discuter("Dépose le cube bleu sur le plateau bleu.")

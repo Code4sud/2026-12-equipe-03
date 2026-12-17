@@ -122,6 +122,7 @@ def detecter(rgb: np.ndarray, profondeur: np.ndarray | None = None) -> dict:
             est_plateau = aire >= AIRE_PLATEAU_MIN or (not surleve and aire > AIRE_CUBE_MAX)
             objet = {
                 "couleur": nom_couleur(rgb_moyen),
+                "rgb": [int(c) for c in rgb_moyen],
                 "pixel": {"u": float(xs.mean()), "v": float(ys.mean())},
                 "bbox_px": [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())],
                 "aire_px": aire,
@@ -160,11 +161,15 @@ def scene_table(rgb: np.ndarray, profondeur: np.ndarray, calibration: dict | Non
         taille = ("grand" if o["aire_px"] > mediane * RATIO_GRAND
                   else "petit" if o["aire_px"] < mediane * RATIO_PETIT else "moyen")
         objets.append({"id": f"C{i}", "kind": "cube", "color": o["couleur"],
-                       "size": taille, "x": x, "y": y, "aire_px": o["aire_px"]})
+                       "size": taille, "x": x, "y": y, "aire_px": o["aire_px"],
+                       "pixel": (round(o["pixel"]["u"], 1), round(o["pixel"]["v"], 1)),
+                       "rgb": o.get("rgb")})
     for i, o in enumerate(brutes["plateaux"], 1):
         x, y = to_xy(o)
         objets.append({"id": f"P{i}", "kind": "tray", "color": o["couleur"],
-                       "size": None, "x": x, "y": y, "aire_px": o["aire_px"]})
+                       "size": None, "x": x, "y": y, "aire_px": o["aire_px"],
+                       "pixel": (round(o["pixel"]["u"], 1), round(o["pixel"]["v"], 1)),
+                       "rgb": o.get("rgb")})
     return objets
 
 
