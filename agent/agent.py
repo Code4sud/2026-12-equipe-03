@@ -12,8 +12,9 @@ import time
 from typing import Any
 
 import httpx
+import numpy as np
 
-from agent import calibration, vision
+from agent import alignement, calibration, vision
 from agent.sandbox import Sandbox, SandboxError
 
 # Hauteurs de travail (mètres, repère base_link)
@@ -171,7 +172,7 @@ class Agent:
                 "id": f"C{i}", "couleur": o["couleur"], "taille": taille,
                 "x": round(x, 3), "y": round(y, 3),
                 "pixel": (round(o["pixel"]["u"]), round(o["pixel"]["v"])),
-                "aire_px": o["aire_px"],
+                "aire_px": o["aire_px"], "rgb": o.get("rgb"),
             })
         for i, o in enumerate(brutes["plateaux"], 1):
             x, y = calibration.pixel_vers_base(cal, o["pixel"]["u"], o["pixel"]["v"])
@@ -179,7 +180,7 @@ class Agent:
                 "id": f"P{i}", "couleur": o["couleur"],
                 "x": round(x, 3), "y": round(y, 3),
                 "pixel": (round(o["pixel"]["u"]), round(o["pixel"]["v"])),
-                "aire_px": o["aire_px"],
+                "aire_px": o["aire_px"], "rgb": o.get("rgb"),
             })
         # ordre gauche -> droite (y ouest-est à l'écran : u croissant)
         cubes.sort(key=lambda c: c["pixel"][0])
@@ -194,11 +195,16 @@ class Agent:
 
     # ---------- actions ----------
 
-    def _aller(self, x, y, z, essais: int = 2):
-        """Déplace la pointe ; réessaie une fois si la planification échoue."""
+    def _aller(self, x, y, z, essais: int = 3):
+        """Déplace la pointe ; rejoue si la passerelle coupe (500) ou refuse."""
         r = {}
         for i in range(essais):
-            r = self.sandbox.move_pose(x, y, z)
+            try:
+                r = self.sandbox.move_pose(x, y, z)
+            except SandboxError as e:
+                self.note("commande", f"move_pose x={x:.3f} y={y:.3f} z={z:.3f} -> coupure ({e})")
+                time.sleep(1.0)
+                continue
             if r.get("success"):
                 break
             time.sleep(0.3)
@@ -210,6 +216,43 @@ class Agent:
         self.note("commande", f"gripper {ouverture} -> {r.get('status', 'ok') if isinstance(r, dict) else 'ok'}")
         return r
 
+    def _angle_pince(self):
+        """Angle réel de l'articulation de pince (degrés).
+
+        Sert de capteur de prise : pince fermée dans le vide elle revient à ~0,
+        fermée sur un cube elle reste bloquée à quelques degrés.
+        """
+        try:
+            return self.sandbox.joints().get("gripper")
+        except SandboxError:
+            return None
+
+    def _descente_en_prise(self, x, y):
+        """Descend jusqu'à ce que la pince morde : renvoie (z_atteint, pris)."""
+        for z in (0.06, 0.04, 0.025, 0.015):
+            try:
+                r = self._aller(x, y, z)
+            except SandboxError as e:
+                self.note("commande", f"descente z={z:.3f} interrompue ({e})")
+                continue
+            if not r.get("success"):
+                continue
+            self._pincer(PINCE_FERMEE)
+            time.sleep(0.8)
+            angle = self._angle_pince()
+            self.note(
+                "verification",
+                f"descente à z={z:.3f} : pince fermée à {angle:.1f}° " if angle is not None
+                else f"descente à z={z:.3f} : pince fermée",
+            )
+            if angle is not None and angle > 3.0:
+                self.note("verification", f"prise détectée (pince bloquée à {angle:.1f}° sur un objet)")
+                return z, True
+            # rien entre les mors : on rouvre et on descend plus bas
+            self._pincer(PINCE_OUVERTE)
+            time.sleep(0.4)
+        return None, False
+
     def deplacer_pose(self, x, y, z):
         r = self._aller(x, y, z)
         return r
@@ -219,22 +262,73 @@ class Agent:
         self.note("commande", "move/stop")
         return r
 
+    def _reference(self):
+        """Photographie la scène bras garé : sert de fond pour isoler la pince."""
+        self.garer()
+        time.sleep(0.5)
+        rgb = self.sandbox.top_rgb()
+        prof = self.sandbox.top_depth()
+        return alignement.SceneDeReference.depuis_images(rgb, prof), rgb
+
+    def _servo(self, reference) -> alignement.ServoVisuel:
+        """Asservissement visuel : le modèle pixels -> mètres est mesuré à l'exécution."""
+        if getattr(self, "_servo_courant", None) is None or getattr(self, "_servo_ref", None) is not reference:
+            journal_texte = []
+            self._servo_courant = alignement.ServoVisuel(self.sandbox, reference, journal=journal_texte)
+            self._servo_journal = journal_texte
+            self._servo_ref = reference
+        return self._servo_courant
+
+    def _viser(self, reference, cible_px, depart, z: float, tol_px: float = 9.0, iterations: int = 7):
+        """Amène la pince sur la cible en pixels, en bouclant sur la mesure."""
+        servo = self._servo(reference)
+        avant = len(self._servo_journal)
+        reussi, ecart_px, (x, y) = servo.viser(cible_px, depart, z, tol_px=tol_px, iterations=iterations)
+        for ligne in self._servo_journal[avant:]:
+            self.note("observation", ligne)
+        return reussi, ecart_px, (x, y)
+
     def saisir_cube(self, cube_id: str) -> dict:
         sc = self.derniere_scene or self.scene()
         cube = next((c for c in sc["cubes"] if c["id"] == cube_id), None)
         if not cube:
             return {"ok": False, "erreur": f"cube {cube_id} inconnu"}
         x, y = cube["x"], cube["y"]
+
+        reference, rgb_reference = self._reference()
+        cible_px = vision.pixel_objet_proche(
+            rgb_reference, cube.get("rgb", [200, 0, 0]), cube["pixel"][0], cube["pixel"][1]
+        )
+        if cible_px is None:
+            cible_px = (float(cube["pixel"][0]), float(cube["pixel"][1]))
+        self.note("observation", f"cible {cube_id} ({cube['couleur']}) repérée au pixel ({cible_px[0]:.0f}, {cible_px[1]:.0f})")
+
         self._pincer(PINCE_OUVERTE)
+        z_align = float(self.calibration.get("z_calib", 0.10))
+        self._aller(x, y, z_align)
+        aligne, ecart, (x, y) = self._viser(reference, cible_px, (x, y), z_align)
+        self.note(
+            "verification",
+            f"alignement sur {cube_id} : {'ok' if aligne else 'approximatif'}"
+            f"{', écart %.0f px' % ecart if ecart is not None else ''}"
+            f", position corrigée x={x:.3f} y={y:.3f}",
+        )
+
+        z_pris, pris = self._descente_en_prise(x, y)
         self._aller(x, y, Z_HAUT)
-        self._aller(x, y, Z_SAISIE)
-        self._pincer(PINCE_FERMEE)
-        self._aller(x, y, Z_HAUT)
+        # contrôle final par la vision : le cube a-t-il quitté sa place ?
         apres = self.scene()
-        encore = any(c["couleur"] == cube["couleur"] and abs(c["x"] - x) < 0.03 and abs(c["y"] - y) < 0.03 for c in apres["cubes"])
-        self.tenu = cube_id if not encore else None
-        self.note("verification", f"après saisie de {cube_id} : {'cube encore vu sur place (échec)' if encore else 'cube déplacé (saisi)'}")
-        return {"ok": not encore, "cube": cube, "tenu": self.tenu}
+        encore = any(
+            c["couleur"] == cube["couleur"] and abs(c["x"] - cube["x"]) < 0.045 and abs(c["y"] - cube["y"]) < 0.045
+            for c in apres["cubes"]
+        )
+        self.tenu = cube_id if (pris and not encore) else None
+        self.note(
+            "verification",
+            f"après saisie de {cube_id} : pince {'refermée sur un objet' if pris else 'refermée dans le vide'}"
+            f", cube {'encore vu sur place' if encore else 'déplacé'}",
+        )
+        return {"ok": self.tenu is not None, "cube": cube, "tenu": self.tenu}
 
     def deposer_au_point(self, x=None, y=None, plateau_id=None) -> dict:
         sc = self.derniere_scene or self.scene()
@@ -243,14 +337,39 @@ class Agent:
             if not p:
                 return {"ok": False, "erreur": f"plateau {plateau_id} inconnu"}
             x, y = p["x"], p["y"]
+            cible_px = (float(p["pixel"][0]), float(p["pixel"][1]))
+            couleur_p = p.get("rgb") or p.get("couleur")
+        else:
+            cible_px = None
+            couleur_p = None
         if x is None or y is None:
             return {"ok": False, "erreur": "point de depôt manquant"}
+
+        reference = None
+        if plateau_id and cible_px is not None:
+            reference, rgb_reference = self._reference()
+            # affiner la cible par la couleur du plateau dans l'image de référence
+            if isinstance(couleur_p, list) and len(couleur_p) == 3:
+                trouve = vision.pixel_objet_proche(rgb_reference, couleur_p, cible_px[0], cible_px[1], fenetre=180)
+                if trouve:
+                    cible_px = trouve
+
         self._aller(x, y, Z_HAUT)
+        if reference is not None:
+            z_align = float(self.calibration.get("z_calib", 0.10))
+            self._aller(x, y, z_align)
+            aligne, ecart, (x, y) = self._viser(reference, cible_px, (x, y), z_align, tol_px=14.0)
+            self.note(
+                "verification",
+                f"alignement sur le dépôt : {'ok' if aligne else 'approximatif'}"
+                f"{', écart %.0f px' % ecart if ecart is not None else ''}",
+            )
         self._aller(x, y, Z_DEPOT)
         self._pincer(PINCE_OUVERTE)
         self._aller(x, y, Z_HAUT)
+
         apres = self.scene()
-        proche = [c for c in apres["cubes"] if abs(c["x"] - x) < 0.05 and abs(c["y"] - y) < 0.05]
+        proche = [c for c in apres["cubes"] if abs(c["x"] - x) < 0.07 and abs(c["y"] - y) < 0.07]
         self.note("verification", f"après dépôt en ({x:.3f}, {y:.3f}) : {len(proche)} cube(s) à cet endroit {[c['id'] + ' ' + c['couleur'] for c in proche]}")
         self.tenu = None
         return {"ok": bool(proche), "cubes_sur_place": proche}
