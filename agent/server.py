@@ -1,0 +1,141 @@
+"""Serveur web de l'agent : chat + images caméra + journal des décisions.
+
+Lancement :  python -m agent.server   puis  http://127.0.0.1:8787
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+from agent.agent import Agent  # noqa: E402
+from agent.sandbox import Sandbox  # noqa: E402
+
+RACINE = Path(__file__).resolve().parent.parent
+STATIQUE = RACINE / "agent" / "static"
+
+app = FastAPI(title="Agent bras SO101F")
+agent = Agent()
+verrou = asyncio.Lock()
+
+
+class Message(BaseModel):
+    texte: str
+
+
+@app.get("/")
+def accueil():
+    return FileResponse(STATIQUE / "index.html")
+
+
+@app.get("/api/etat")
+def etat():
+    try:
+        st = agent.sandbox.state()
+        return JSONResponse(st)
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"erreur": str(e)}, status_code=503)
+
+
+@app.get("/api/journal")
+def journal():
+    return JSONResponse({"journal": agent.journal, "tenu": agent.tenu})
+
+
+@app.get("/api/scene")
+def scene():
+    try:
+        return JSONResponse(agent.scene())
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(503, str(e))
+
+
+@app.get("/api/image/{nom}")
+def image(nom: str):
+    """Renvoie une vue de la sandbox en PNG (top, gripper, depth)."""
+    sb: Sandbox = agent.sandbox
+    try:
+        if nom == "gripper":
+            arr = sb.gripper_rgb()
+        elif nom == "depth":
+            from PIL import Image
+            import numpy as np
+            d = sb.top_depth()
+            v = (d.astype(float) / max(1, d.max()) * 255).astype("uint8")
+            buf = io.BytesIO()
+            Image.fromarray(v).save(buf, format="PNG")
+            return JSONResponse({"image": base64.b64encode(buf.getvalue()).decode()})
+        else:
+            arr = sb.top_rgb()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(503, str(e))
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.fromarray(arr).save(buf, format="PNG")
+    return JSONResponse({"image": base64.b64encode(buf.getvalue()).decode()})
+
+
+@app.post("/api/discuter")
+async def discuter(msg: Message):
+    async with verrou:
+        try:
+            reponse = await asyncio.to_thread(agent.discuter, msg.texte)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(500, f"{type(e).__name__}: {e}")
+        return JSONResponse({"reponse": reponse, "journal": agent.journal})
+
+
+@app.post("/api/scenario/{sid}")
+async def scenario(sid: str):
+    async with verrou:
+        try:
+            await asyncio.to_thread(agent.charger_scenario, sid)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, str(e))
+        return JSONResponse({"ok": True})
+
+
+@app.post("/api/stop")
+async def stop():
+    agent.arreter()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/observer")
+async def observer():
+    async with verrou:
+        try:
+            sc = await asyncio.to_thread(agent.scene)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, str(e))
+        return JSONResponse(sc)
+
+
+@app.post("/api/reinitialiser")
+def reinitialiser():
+    agent.messages = [agent.messages[0]]
+    agent.journal.clear()
+    agent.tenu = None
+    return JSONResponse({"ok": True})
+
+
+app.mount("/static", StaticFiles(directory=STATIQUE), name="static")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8787"))
+    uvicorn.run(app, host="127.0.0.1", port=port)
