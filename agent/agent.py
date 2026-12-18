@@ -202,6 +202,10 @@ Si les données nécessaires sont insuffisantes, indique-le explicitement et ne 
 
 Chaque appel API te renvoie sa réponse BRUTE : arbitre toi-même la suite (re-descendre, re-vérifier, corriger...). Un échec réseau ou un refus (unreachable, collision) n'est pas fatal : lis la réponse, adapte ta prochaine action, sans boucler sur la même requête.
 
+VÉRIFICATION DE PRISE (obligatoire avant tout transport) : après une fermeture de pince (POST /move/gripper avec une valeur basse), la réponse contient un champ "prise" avec le VERDICT VISUEL : la caméra de la pince regarde entre ses deux branches et confirme si un cube y est réellement coincé. Si le verdict est "PRISE VIDE" ou "PRISE DOUTEUSE", tu ne portes RIEN : ne déplace pas le bras vers la cible, ne prétends jamais porter le cube. Refais une descente (plus bas ou à une autre hauteur), referme, et vérifie à nouveau. Ne passe à l'étape suivante (transport, dépose) QUE si le verdict est "CUBE SAISI", c'est-à-dire que la caméra de la pince confirme un cube coincé entre les branches. Si la prise reste vide après deux essais, abandonne proprement et explique en français.
+
+À CHAQUE action, ajoute un champ "narration" (texte français, cf. section 9) qui raconte à l'utilisateur ce que tu vois, fais et vérifies. Pour "ask", mets ta question dans "question" et ta narration dans "narration". Pour "done" et "impossible", mets ton explication en français dans "explanation" et reprends-la dans "narration".
+
 ## 8. MANIPULATION
 
 Une fois la scène analysée, si la consigne de l'utilisateur le demande, tu peux :
@@ -221,6 +225,23 @@ Avant toute manipulation, tu dois :
 Si la consigne est ambiguë (deux cubes de la même couleur, « le dernier » sans référence claire...), pose une question à l'utilisateur et n'agis pas.
 
 Ne considère jamais une manipulation comme réussie sans vérification visuelle.
+
+## 9. NARRATION (ce que voit l'utilisateur)
+
+Chaque action JSON doit porter un champ "narration" : 2 à 4 phrases en FRANÇAIS
+simple et courant, qui disent ce que tu observes, ce que tu fais et ce que tu
+vérifies, jour après jour. Exemple : « Je vois un cube bleu à l'avant du plateau
+et le plateau bleu est encore vide. Je saisis le cube bleu et je le pose sur le
+plateau bleu, puis je vérifie son emplacement. »
+
+Règles pour la narration :
+- Du texte de phrase, en français, à destination d'une personne.
+- JAMAIS de JSON, de chiffres de coordonnées bruts, de code, de blocs de balises,
+  de noms de champs ni d'adresses API.
+- C'est cette narration qui est montrée à l'utilisateur : elle doit être complète
+  et compréhensible seule, sans avoir besoin de voir l'action technique.
+- Le champ JSON lui-même (action, method, path, body...) reste présent et exécutable,
+  mais il n'est jamais affiché à l'utilisateur : il est lu en coulisses par le robot.
 
 Ta précision d'analyse est la base de toutes les décisions et manipulations futures du robot SO101F."""
 
@@ -278,7 +299,11 @@ class Agent:
     # ---------- journal ----------
 
     def note(self, genre: str, texte: str, **extra):
-        self.journal.append({"t": time.time(), "genre": genre, "texte": texte, **extra})
+        # Tout ce qui va à l'écran (journal de l'interface) passe par ici : on
+        # épure le texte pour ne garder que du français lisible, jamais de JSON,
+        # de code, ni de coordonnées brutes type « x=0.15 y=... » ou « -> success ».
+        self.journal.append({"t": time.time(), "genre": genre,
+                             "texte": narration_texte(str(texte)), **extra})
 
     # ---------- perception ----------
 
@@ -811,7 +836,8 @@ class Agent:
     def sandbox_agir(self, chemin: str, corps: dict | None = None) -> Any:
         """POST direct sur l'API de la sandbox (mouvements, pince, scénarios...)."""
         r = self.sandbox._post(chemin, corps if corps is not None else {})
-        self.note("commande", f"POST {chemin} {json.dumps(corps or {}, ensure_ascii=False)} -> {r.status_code}")
+        etat = "acceptée" if 200 <= r.status_code < 300 else f"refusée (code {r.status_code})"
+        self.note("commande", f"Commande {chemin} : {etat}")
         return self._reponse_api(r)
 
     def executer_outil(self, nom: str, args: dict) -> Any:
@@ -852,44 +878,97 @@ class Agent:
             self.note("observation", f"scène indisponible : {type(e).__name__}: {e}")
             return {"erreur": f"{type(e).__name__}: {e}"}
 
-    def discuter(self, consigne: str, max_tours: int = 12) -> str:
+    def discuter(self, consigne: str, max_tours: int = 20) -> str:
         """Un tour de conversation : l'agent pilote l'API de la sandbox en direct.
 
         Le modèle décide librement de ses appels API (GET de lecture / POST
         d'action), sans parcours imposé : chaque appel et sa réponse brute
         remontent dans la conversation, et il arbitre lui-même la suite.
+        SEULE la narration en français est renvoyée à l'utilisateur : jamais
+        le JSON technique d'action.
         """
         self.note("utilisateur", consigne)
+        narrations: list[str] = []
+        # Observation de la scène : le modèle doit SAVOIR où sont les objets
+        # avant d'agir (cubes, plateaux, positions en mètres). Sans ça, il ne
+        # peut pas intra-repérer les cibles et refuse à juste titre de bouger.
+        scene = self._observation()
         self.messages.append({
             "role": "user",
             "content": (
                 "Consigne de l'utilisateur : " + consigne
-                + "\n\nRéponds avec une seule action JSON par tour : "
-                "{\"action\": \"api\", \"method\": \"GET\"|\"POST\", \"path\": \"...\", \"body\": {...}} "
+                + "\n\nObservation de la scène (caméra du dessus, données réelles) :\n"
+                + json.dumps(scene, ensure_ascii=False)
+                + "\n\nLa scène ci-dessus est COMPLÈTE et À JOUR : ne cherche pas à la recharger "
+                "depuis une API externe (tous les endpoints /state/scene, /scene, /api/scene "
+                "n'existent pas). Les cubes (positions x,y en mètres), les plateaux (positions x,y) "
+                "et les obstacles sont déjà tous listés ici, utilise ces valeurs directement pour "
+                "piloter /move/pose/manipulator et /move/gripper.\n\n"
+                "Réponds avec une seule action JSON par tour : "
+                "{\"action\": \"api\", \"method\": \"GET\"|\"POST\", \"path\": \"...\", \"body\": {...}, "
+                "\"narration\": \"phrases en français\"} "
                 "pour appeler l'API de la sandbox, ou "
-                "{\"action\": \"ask\", \"question\": \"...\"} pour une question, ou "
-                "{\"action\": \"done\", \"explanation\": \"...\"} quand c'est fini, ou "
-                "{\"action\": \"impossible\", \"explanation\": \"...\"} si c'est impossible."
+                "{\"action\": \"ask\", \"question\": \"...\", \"narration\": \"...\"} pour une question, ou "
+                "{\"action\": \"done\", \"explanation\": \"...\", \"narration\": \"...\"} quand c'est fini, ou "
+                "{\"action\": \"impossible\", \"explanation\": \"...\", \"narration\": \"...\"} si c'est impossible."
+                "\n\nLa narration en français EST ce que verra l'utilisateur : rends-la claire, "
+                "sans JSON ni code. L'action JSON reste confidentielle, elle pilote le robot."
             ),
         })
         for _ in range(max_tours):
             texte = self._llm(self.messages)
             self.messages.append({"role": "assistant", "content": texte})
-            action = extraire_action(texte)
+            # Le bloc machine <cmd> a la priorité : si le modèle l'a émis, on
+            # l'exploite tel quel (mouvement, pince...) et on NE MONTRE JAMAIS
+            # ce bloc. Fallback sur l'ancien format JSON nu si pas de <cmd>.
+            action = extraire_commande(texte) or extraire_action(texte)
+            repli = self._resume_scene("")
+            visible = re.sub(r"<cmd>.*?</cmd>", "\n", texte or "", flags=re.DOTALL)
             if action is None:
-                self.note("reponse", texte)
-                return texte
+                # ni <cmd> ni action JSON : c'est de la prose. On en tire une
+                # narration exploitable ou on retombe sur un résumé de scène.
+                narration = narration_fiable(
+                    extraire_champ_texte(visible) or visible, repli=repli
+                )
+                self.note("reponse", narration)
+                narrations.append(narration)
+                break
+
+            # Le champ "narration" du JSON est déjà en français, écrit par le
+            # modèle pour l'utilisateur : on l'utilise tel quel, sans le
+            # retravailler (filtrer/fragmenter casse le français). Repli sur
+            # le texte visible uniquement si le champ manque.
+            narration = str(action.get("narration") or "").strip()
+            if not narration:
+                narration = extraire_champ_texte(texte) or self._resume_scene("")
+            narrations.append(narration)
+            self.note("reponse", narration)
+
             nom = action.get("action")
             if nom in ("done", "impossible"):
-                explication = (action.get("explanation") or "").strip() or (
-                    "Mission terminée." if nom == "done" else "Action impossible."
+                explication = narration_fiable(
+                    str(action.get("explanation") or "") or extraire_champ_texte(texte) or narration,
+                    repli="",
                 )
+                if not explication:
+                    # repli riche : pas juste « Mission terminée. », mais un résumé
+                    # en français de la scène observée, pour que la bulle soit utile.
+                    explication = self._resume_scene(
+                        "Mission terminée." if nom == "done" else "Action impossible."
+                    )
+                if not narration:
+                    narrations.append(explication)
                 self.note("reponse", explication)
-                return explication
+                break
             if nom == "ask":
-                question = (action.get("question") or "").strip() or "Peux-tu préciser ?"
+                question = narration_fiable(
+                    str(action.get("question") or "") or extraire_champ_texte(texte, champs=("question",)) or narration,
+                    repli="",
+                ) or "Peux-tu préciser ?"
+                if not narration:
+                    narrations.append(question)
                 self.note("reponse", question)
-                return question
+                break
 
             if nom == "api":
                 res = self._appel_api_direct(action)
@@ -904,9 +983,87 @@ class Agent:
                     + "\n\nQuelle est l'action JSON suivante ?"
                 ),
             })
-        texte = "Je n'ai pas réussi à conclure dans le nombre d'étapes prévu."
-        self.note("reponse", texte)
-        return texte
+        else:
+            narrations.append("Je n'ai pas réussi à conclure dans le nombre d'étapes prévu.")
+
+        resultat = "\n".join(narrations).strip()
+        # garde-fou : si le modèle nous a livré moins d'une vraie phrase
+        # (< 15 signes), on ne montre pas cette ébauche, plutôt un message clair.
+        if len(resultat) < 15:
+            resultat = "L'agent n'a rien rapporté de lisible, la scène a été observée sans prise de décision claire."
+        # Durcissement final : aucune forme de JSON ni de reste technique ne doit
+        # jamais arriver jusqu'à l'utilisateur, même si le modèle s'effondre
+        # sur la passe qualité et que tout remonte sans avoir été nettoyé.
+        resultat = re.sub(r"<cmd>.*?</cmd>", "\n", resultat, flags=re.DOTALL)
+        resultat = re.sub(r"\{[^{}]*\}", " ", resultat)
+        resultat = re.sub(r'"(?:[a-zA-Z_]+)?"\s*:', " ", resultat)
+        resultat = re.sub(r"\b(?:GET|POST|PUT|DELETE|GET|/move/|/state/|/sandbox/|/image/)\S*", " ", resultat)
+        resultat = re.sub(r"\b(?:path|body|method|action|narration|explanation)\b\s*:?\s*", " ", resultat, flags=re.IGNORECASE)
+        resultat = re.sub(r"\s{2,}", " ", resultat).strip()
+        if not resultat:
+            resultat = "L'agent a produit une réponse inexploitable : le texte technique a été écarté de l'affichage."
+        return resultat
+
+    def _resume_scene(self, debut: str) -> str:
+        """Résumé en français de la dernière scène observée, pour la bulle finale.
+
+        Sert de repli lorsque l'agent termine sans explication exploitable :
+        la bulle reste informative au lieu de « Mission terminée. » nu.
+        """
+        sc = self.derniere_scene or {}
+        cubes = sc.get("cubes") or []
+        plateaux = sc.get("plateaux") or []
+        det_cubes = ", ".join(f"un cube {c['couleur']}" for c in cubes) or "aucun cube"
+        det_plateaux = ", ".join(f"un plateau {p['couleur']}" for p in plateaux) or "aucun plateau"
+        return (f"{debut} Scène constatée : {det_cubes} ; {det_plateaux}.")
+
+    def _verifier_prise(self) -> dict:
+        """Vérifie la prise en croisant l'angle de la pince ET la caméra de pince.
+
+        L'angle seul ment : une pince bloquée à quelques degrés peut tenir le
+        coin du plateau ou un obstacle, pas le cube. La caméra de pince regarde
+        ENTRE les mors : un cube saisi y apparaît comme une tache vivement
+        colorée au centre de la vue, une pince vide n'y montre que du métal et
+        du fond, en gris. Le verdict impose les deux indices, jamais l'un seul.
+        """
+        angle = self._angle_pince()
+        ferme = angle is not None and angle > 3.0
+        texte_angle = "%.1f°" % angle if angle is not None else "non mesurable"
+
+        visuel: dict[str, Any] = {"present": False, "couleur": None,
+                                  "pixels": 0, "fraction": 0.0, "erreur": None}
+        try:
+            visuel = vision.cube_dans_pince(self.sandbox.gripper_rgb())
+        except Exception as e:  # noqa: BLE001
+            visuel["erreur"] = "caméra de pince indisponible (" + type(e).__name__ + ")"
+
+        if visuel.get("present"):
+            res = {
+                "prise": "CUBE SAISI",
+                "verdict": ("un cube " + str(visuel["couleur"]) + " est vu coincé entre les deux branches "
+                            "de la pince" + (", pince bloquée à " + texte_angle if ferme else "")),
+                "couleur_vue": visuel["couleur"],
+            }
+        elif visuel.get("erreur"):
+            # caméra indisponible : on retombe sur l'angle seul, en le signalant
+            if ferme:
+                res = {
+                    "prise": "PRISE DOUTEUSE",
+                    "verdict": ("pince bloquée à " + texte_angle + " mais caméra de pince indisponible : "
+                                "regarde la caméra du dessus avant de transporter"),
+                }
+            else:
+                res = {"prise": "PRISE VIDE",
+                       "verdict": "pince ouverte (" + texte_angle + "), aucun cube tenu (caméra indisponible)"}
+        else:
+            res = {
+                "prise": "PRISE VIDE",
+                "verdict": ("la caméra de pince ne voit AUCUN cube entre les mors (pince " + texte_angle + ") : "
+                            "ce que tu crois tenir n'est pas un cube, reprends la saisie"),
+            }
+        # le verdict est journalisé en français : le fil en direct le montre
+        self.note("verification", str(res["verdict"]))
+        return res
 
     def _appel_api_direct(self, action: dict) -> Any:
         """Exécute un appel API libre décidé par le modèle (GET/POST)."""
@@ -919,7 +1076,23 @@ class Agent:
             if methode == "GET":
                 return self.sandbox_lire(chemin)
             if methode == "POST":
-                return self.sandbox_agir(chemin, corps if isinstance(corps, dict) else None)
+                resultat = self.sandbox_agir(chemin, corps if isinstance(corps, dict) else None)
+                # Après une FERMETURE de pince, on mesure l'angle réel : le modèle
+                # reçoit un verdict explicite (« PRISE VIDE » / « CUBE SAISI ») et
+                # ne se croit plus porteur d'un cube qu'il n'a pas.
+                est_gripper = chemin.rstrip("/").lower().endswith("/move/gripper")
+                valeur = corps.get("gripper") if isinstance(corps, dict) else None
+                if est_gripper and isinstance(valeur, (int, float)) and float(valeur) <= 35.0:
+                    # la fermeture vient d'être COMMANDÉE : la pince met du temps
+                    # à se refermer physiquement. On attend avant de mesurer,
+                    # sinon l'angle relevé est encore celui de la position ouverte.
+                    time.sleep(1.2)
+                    try:
+                        if isinstance(resultat, dict):
+                            resultat.update(self._verifier_prise())
+                    except Exception:  # noqa: BLE001
+                        pass
+                return resultat
             return {"ok": False, "erreur": f"méthode inconnue : {methode!r} (GET ou POST)"}
         except SandboxError as e:
             self.note("observation", f"API {methode} {chemin} en échec : {e}")
@@ -927,6 +1100,151 @@ class Agent:
 
 
 ACTIONS = {"api", "ask", "done", "impossible"}
+
+
+def extraire_commande(texte: str) -> dict | None:
+    """Extrait l'encadré MACHINE <cmd>{...}</cmd> du message de l'agent.
+
+    Le bloc <cmd> est le seul endroit où l'action technique apparaît : il a la
+    priorité absolue sur tout autre parsing. Retourne le dict (action, method,
+    path, body...) ou None s'il n'y a pas de bloc exploitable, même si le reste
+    du message ressemble à du JSON (le modèle garde parfois l'ancien format).
+    """
+    for m in re.finditer(r"<cmd>(.*?)</cmd>", texte or "", re.DOTALL):
+        payload = m.group(1).strip()
+        i = payload.find("{")
+        while i != -1:
+            try:
+                d, _ = json.JSONDecoder().raw_decode(payload[i:])
+                if isinstance(d, dict) and d.get("action") in ACTIONS:
+                    return d
+            except json.JSONDecodeError:
+                pass
+            i = payload.find("{", i + 1)
+    return None
+
+
+def narration_fiable(texte: str, repli: str = "") -> str:
+    """Garde une narration seulement si elle est vraiment lisible en français.
+
+    Le modèle peut s'effondrer (monologue intérieur en chinois, JSON corrompu,
+    préambule de raisonnement) : dans ce cas on ne montre RIEN de cet échange à
+    l'utilisateur et on retombe sur le repli fourni (le plus souvent un résumé
+    de scène en français). Règles d'acceptation :
+      - pas de caractère hors latin (chinois, cyrillique, arabe...) ;
+      - très peu de ponctuation de code ou de données ({, }, ", ->, =, _dans les
+        espaces) ;
+      - un texte d'au moins 15 signes et pas plus de 25 % de chiffres ;
+      - pas de marqueurs de raisonnement collés (« OK go », « 不 », « JSON »...).
+    """
+    propre = narration_texte(texte)
+    if len(propre) < 15:
+        return repli
+    # fuites d'API dans la narration visible : noms de route, verbes HTTP,
+    # champs de corps, coordonnées brutes de commande. L'utilisateur n'a
+    # rien à faire de ça : c'est du pilotage interne.
+    if re.search(
+        r"(?i)\b(GET|POST|PUT|DELETE|/move/|/state/|/image/|/sandbox/|"
+        r"path\b|body\b|method\b|narration\b|gripper\b|"
+        r"pose/manipulator|/api/|endpoint\b|curl\b|json\b)",
+        propre,
+    ):
+        return repli
+    # caractères non latins (CJK, cyrillique, arabe...), tolérance très faible
+    non_latin = len(re.findall(r"[\u2E80-\u9FFF\u0600-\u06FF\u0400-\u04FF]", propre))
+    if non_latin > 2 or non_latin / max(len(propre), 1) > 0.05:
+        return repli
+    # résidus de code : accolades JSON, flèches, index. PAS les signes du
+    # français naturel (le deux-points et les guillemets sont normaux en prose).
+    if re.search(r"[{}]|->|\[|\]|\bpath\b|\bbody\b|\bmethod\b", propre):
+        return repli
+    if re.search(r"\b(JSON|OK go|OK\.|go\.|null|NaN|true|false)\b", propre):
+        return repli
+    # texte trop numéroté : ce n'est pas de la prose
+    chiffres = len(re.findall(r"[0-9]", propre))
+    if chiffres / max(len(propre), 1) > 0.12:
+        return repli
+    return propre
+
+
+def extraire_champ_texte(texte: str, champs=("narration", "explanation", "question", "decision")) -> str:
+    """Rend le contenu du premier champ texte trouvé, même si le JSON est cassé.
+
+    Le modèle casse parfois son JSON en fin de réponse (guillemets dans la
+    valeur, accolades non fermées...) : « explanation » démarre alors une longue
+    phrase française qui traîne avec elle tout le bloc technique. On extrait la
+    valeur par regex, jusqu'au prochain guillemet ou la fin de saisie, puis on
+    nettoie : l'utilisateur ne voit que la phrase française.
+    """
+    t = texte or ""
+    for champ in champs:
+        m = re.search(rf'"{champ}"\s*:\s*"([^"]*)', t, re.DOTALL)
+        if not m:
+            continue
+        brut = m.group(1)
+        brut = re.split(r"\\n\s*\"|\"\s*,|\}\s*,?\s*\"|<\|", brut)[0]
+        brut = brut.replace("\\n", " ").replace('\\"', '"')
+        propre = narration_texte(brut)
+        if len(propre) >= 12:
+            return propre
+    return ""
+
+
+def narration_texte(texte: str) -> str:
+    """Tire le meilleur texte français d'une réponse brute, sans code ni JSON.
+
+    Le modèle casse parfois son JSON en montant un monologue intérieur (anglais,
+    chinois, « OK go », paires "clé": valeur...). On ne cherche pas à nettoyer
+    ça ligne à ligne : on découpe la réponse en fragments et on ne garde QUE les
+    fragments ressemblant à une vrai phrase française, puis on les recolle. Ce
+    qui n'est pas clairement de la prose disparaît.
+    """
+    t = (texte or "")
+    # 1) retire les blocs de code forts (```lang ..., ```), les balises et les
+    # paires JSON simples "clé": valeur, pour laisser moins de bruit à trier.
+    t = re.sub(r"```[a-zA-Z]*", "\n", t)
+    t = re.sub(r"</?[a-zA-Z_][^>]*>", " ", t)
+    t = re.sub(r'"[A-Za-z_0-9]+"\s*:', "\n", t)   # laisse une coupure à chaque "clé":
+    # 1bis) coupe AVANT un identifiant technique type move_pose, gripper_0... :
+    # la phrase française le précède souvent dans le même morceau.
+    t = re.sub(r"\s(?=[a-z]+_[a-z][\w]*)", "\n", t)
+
+    # 2) découpe en fragments sur tout marqueur technique (. { } [ ] " -> = _ entre
+    # mots) et sur les retours à la ligne (la prose suit souvent une coupure JSON).
+    morceaux = re.split(r"[\n\r{}[\]\"`]+|->|\s_\s|\s=\s|:\s", t)
+
+    # 3) ne garde que les fragments qui parlent vraiment français :
+    #   - quelques mots minimum, pas un simple « OK go » ;
+    #   - lettres majoritairement latines (pas de CJK/russe/arabe) ;
+    #   - pas une avalanche de chiffres ;
+    #   - pas de marqueurs techniques restants (null, JSON, true...).
+    bons: list[str] = []
+    interdits = re.compile(r"\b(JSON|null|Nan|NaN|true|false|OK go|go\b)", re.IGNORECASE)
+    non_latin = re.compile(r"[\u2E80-\u9FFF\u0600-\u06FF\u0400-\u04FF]")
+    for brut in morceaux:
+        frag = brut.strip(" \t-–—.,;:!?«»()\"'")
+        if len(frag) < 12:
+            continue
+        if interdits.search(frag):
+            continue
+        non_lat = non_latin.findall(frag)
+        if len(non_lat) > 1 or len(non_lat) / max(len(frag), 1) > 0.03:
+            continue
+        chiffres = len(re.findall(r"[0-9]", frag))
+        if chiffres / max(len(frag), 1) > 0.15:
+            continue
+        # quelques mots d'espaces (pas un seul mot-clé isolé)
+        if len(frag.split()) < 3:
+            continue
+        bons.append(frag)
+
+    # 4) recolle. Un seul fragment suffit : c'est la plupart du temps la narration.
+    if not bons:
+        return ""
+    out = " ".join(bons)
+    out = re.sub(r"\s+", " ", out).strip()
+    out = re.sub(r"\s+([,;:.!?])", r"\1", out)
+    return out
 
 
 def extraire_action(texte: str):

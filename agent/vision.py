@@ -160,3 +160,77 @@ def segmenter(rgb: np.ndarray, profondeur: np.ndarray | None = None) -> dict:
     cubes.sort(key=lambda o: (o["pixel"]["u"], o["pixel"]["v"]))
     plateaux.sort(key=lambda o: (o["pixel"]["u"], o["pixel"]["v"]))
     return {"cubes": cubes, "plateaux": plateaux, "fond_profondeur": fond_prof}
+
+
+# ---------- détection visuelle dans la caméra de pince ----------
+
+
+def _nom_couleur_pince(rgb_moyen) -> str:
+    """Nomme la couleur vue entre les mors (teinte RGB moyenne, simple et robuste)."""
+    import colorsys
+
+    r, g, b = [float(c) / 255.0 for c in rgb_moyen]
+    h, s, v = colorsys.rgb_to_hsv(r, g, b)
+    if s < 0.12 or v < 0.15:
+        return "gris"
+    deg = h * 360
+    if deg < 15 or deg >= 345:
+        return "rouge"
+    if deg < 45:
+        return "orange"
+    if deg < 70:
+        return "jaune"
+    if deg < 160:
+        return "vert"
+    if deg < 200:
+        return "cyan"
+    if deg < 255:
+        return "bleu"
+    if deg < 290:
+        return "violet"
+    return "rose"
+
+
+def cube_dans_pince(rgb, zone: float = 0.5) -> dict:
+    """Détecte un cube coincé entre les branches de la pince (caméra de pince).
+
+    La caméra de pince regarde entre les deux mors : un cube saisi apparaît au
+    CENTRE de la vue, vivement coloré, alors qu'une pince vide ne montre que le
+    métal des branches et le fond, en gris. On analyse donc uniquement la zone
+    centrale (les branches occupent les côtés) et on cherche des pixels
+    vivement colorés (saturés), jamais un simple dégradé gris.
+
+    Rend {"present": bool, "couleur": str|None, "pixels": int, "fraction": float,
+    "erreur": str|None}.
+    """
+    import numpy as np
+
+    a = np.asarray(rgb)
+    if a.ndim != 3 or a.shape[2] < 3:
+        return {"present": False, "couleur": None, "pixels": 0, "fraction": 0.0,
+                "erreur": "image illisible"}
+    h_img, w_img = a.shape[:2]
+    marge_u = int(w_img * (1.0 - zone) / 2.0)
+    marge_v = int(h_img * (1.0 - zone) / 2.0)
+    centre = a[marge_v:h_img - marge_v, marge_u:w_img - marge_u]
+    if centre.size == 0:
+        return {"present": False, "couleur": None, "pixels": 0, "fraction": 0.0,
+                "erreur": None}
+
+    f = centre.astype(np.float32) / 255.0
+    mx = f.max(axis=2)
+    mn = f.min(axis=2)
+    sat = np.where(mx > 1e-6, (mx - mn) / np.maximum(mx, 1e-6), 0.0)
+    vifs = (sat > 0.30) & (mx > 0.30)
+    n = int(vifs.sum())
+    total = float(centre.shape[0] * centre.shape[1])
+    fraction = n / max(total, 1.0)
+    if n < 40 or fraction < 0.015:
+        # quelques pixels isolés ne prouvent rien : c'est un reflet ou du bruit
+        return {"present": False, "couleur": None, "pixels": n,
+                "fraction": round(fraction, 4), "erreur": None}
+
+    px = centre[vifs].reshape(-1, centre.shape[2])[:, :3]
+    rgb_moyen = px.mean(axis=0)
+    return {"present": True, "couleur": _nom_couleur_pince(rgb_moyen),
+            "pixels": n, "fraction": round(fraction, 4), "erreur": None}

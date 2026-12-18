@@ -15,7 +15,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -53,6 +53,35 @@ def etat():
 @app.get("/api/journal")
 def journal():
     return JSONResponse({"journal": agent.journal, "tenu": agent.tenu})
+
+
+@app.get("/api/flux_texte")
+async def flux_texte():
+    """SSE : pousse les entrées du journal au fur et à mesure (affichage en direct).
+
+    Le chat ouvre cette connexion quand un tour démarre : chaque narration,
+    observation ou commande produite pendant la réflexion de l'agent arrive
+    immédiatement dans la bulle, sans attendre la fin de l'opération.
+    """
+    depuis = len(agent.journal)
+
+    async def generer():
+        envoye = depuis
+        fin = time.time() + 300  # la SSE vit au plus 5 minutes
+        while time.time() < fin:
+            if envoye < len(agent.journal):
+                for e in agent.journal[envoye:]:
+                    envoye += 1
+                    txt = e.get("texte", "")
+                    if not txt:
+                        continue
+                    donnees = json.dumps({"genre": e.get("genre", ""), "texte": txt},
+                                         ensure_ascii=False)
+                    yield "data: " + donnees + "\n\n"
+            await asyncio.sleep(0.4)
+
+    return StreamingResponse(generer(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/scene")

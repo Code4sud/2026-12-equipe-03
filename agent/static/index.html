@@ -189,17 +189,38 @@ async function envoyer() {
   bulle(texte, "moi");
   const bouton = $("envoyer");
   bouton.disabled = true; bouton.textContent = "…";
+
+  // Bulle « en direct » : grandit au fil des narrations poussées par la SSE,
+  // puis est remplacée par la réponse finale consolidée à la fin du tour.
+  const enDirect = bulle("", "lui");
+  const deja = new Set();
+  const flux = new EventSource("/api/flux_texte");
+  flux.onmessage = (ev) => {
+    try {
+      const d = JSON.parse(ev.data);
+      if (!d.texte || deja.has(d.texte)) return;
+      deja.add(d.texte);
+      enDirect.textContent += (enDirect.textContent ? "\n" : "") + d.texte;
+      $("fil").scrollTop = $("fil").scrollHeight;
+    } catch (e) { /* fragment non JSON : ignoré */ }
+  };
+
   try {
     const d = await jpost("/api/discuter", { texte });
-    bulle(d.reponse, "lui");
+    flux.close();
+    enDirect.remove();
+    if (d.reponse) bulle(d.reponse, "lui");
     dessinerJournal(d.journal || []);
     await observer();
   } catch (e) {
+    flux.close();
+    enDirect.remove();
     bulle("Erreur : " + e.message, "erreur");
   } finally {
     bouton.disabled = false; bouton.textContent = "Envoyer";
   }
 }
+
 
 $("envoyer").onclick = envoyer;
 $("texte").addEventListener("keydown", (e) => {
