@@ -810,6 +810,36 @@ class Agent:
         time.sleep(2)
         return r
 
+    def redemarrer_sandbox(self):
+        """Redémarre la sandbox (simulation + Gazebo) et repart d'une scène neuve."""
+        self.note("commande", "redémarrage de la sandbox")
+        reponse = None
+        try:
+            reponse = self.sandbox.reset()
+        except SandboxError as e:
+            # la passerelle coupe souvent pendant le redémarrage : ce n'est pas
+            # forcément un échec, on vérifie juste après si ça remonte.
+            self.note("verification", f"réponse incomplète du redémarrage ({e})")
+
+        # Attente du retour de la sandbox : elle redescend puis remonte.
+        remonte = False
+        limite = time.time() + 120.0
+        while time.time() < limite:
+            try:
+                self.sandbox.state()
+                remonte = True
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(2.0)
+
+        self.derniere_scene = None
+        self.tenu = None
+        if remonte:
+            self.note("verification", "sandbox redémarrée et joignable")
+        else:
+            self.note("verification", "sandbox toujours injoignable après 2 min de redémarrage")
+        return {"ok": remonte, "reponse": reponse}
+
     # ---------- accès direct à l'API de la sandbox ----------
 
     @staticmethod
@@ -941,10 +971,11 @@ class Agent:
             narration = str(action.get("narration") or "").strip()
             if not narration:
                 narration = extraire_champ_texte(texte) or self._resume_scene("")
-            narrations.append(narration)
-            self.note("reponse", narration)
 
             nom = action.get("action")
+            # Action terminale : UN SEUL message pour l'utilisateur. La narration
+            # du tour et l'explication disent la même chose autrement : les noter
+            # toutes les deux affichait la réponse finale en double.
             if nom in ("done", "impossible"):
                 explication = narration_fiable(
                     str(action.get("explanation") or "") or extraire_champ_texte(texte) or narration,
@@ -956,19 +987,25 @@ class Agent:
                     explication = self._resume_scene(
                         "Mission terminée." if nom == "done" else "Action impossible."
                     )
-                if not narration:
-                    narrations.append(explication)
-                self.note("reponse", explication)
+                message = explication or narration
+                if message:
+                    narrations.append(message)
+                    self.note("reponse", message)
                 break
             if nom == "ask":
                 question = narration_fiable(
                     str(action.get("question") or "") or extraire_champ_texte(texte, champs=("question",)) or narration,
                     repli="",
                 ) or "Peux-tu préciser ?"
-                if not narration:
-                    narrations.append(question)
-                self.note("reponse", question)
+                message = question or narration
+                if message:
+                    narrations.append(message)
+                    self.note("reponse", message)
                 break
+
+            if narration:
+                narrations.append(narration)
+                self.note("reponse", narration)
 
             if nom == "api":
                 res = self._appel_api_direct(action)

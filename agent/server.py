@@ -117,7 +117,7 @@ def image(nom: str):
     return JSONResponse({"image": base64.b64encode(buf.getvalue()).decode()})
 
 
-FPS = 15  # images par seconde du flux vidéo
+FPS = 1  # images par seconde du flux vidéo (une image par seconde au plus)
 
 
 def _image_jpeg(nom: str) -> bytes:
@@ -193,6 +193,17 @@ async def scenario(sid: str):
         except Exception as e:  # noqa: BLE001
             raise HTTPException(503, str(e))
         return JSONResponse({"ok": True})
+
+
+@app.post("/api/reset-sandbox")
+async def reset_sandbox():
+    """Redémarre la sandbox (simulation + Gazebo) et repart d'une scène neuve."""
+    async with verrou:
+        try:
+            res = await asyncio.to_thread(agent.redemarrer_sandbox)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, str(e))
+        return JSONResponse(res)
 
 
 @app.post("/api/stop")

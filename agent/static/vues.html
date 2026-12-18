@@ -228,7 +228,7 @@ function majStatut() {
       ? `<span class="ok">en mouvement</span>${mv.state ? " · " + mv.state : ""}`
       : (mv.state ? mv.state : "au repos") + (mv.error_message ? ` · <span class="ko">${mv.error_message}</span>` : "");
     $("statut").textContent =
-      `connecté · x=${p.x.toFixed(3)} y=${p.y.toFixed(3)} z=${p.z.toFixed(3)}`;
+      `connecté · ${d.status ? d.status.mode : ""}`;
     $("pastille").className = "pastille";
   }).catch(() => {
     $("statut").textContent = "sandbox indisponible";

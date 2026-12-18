@@ -34,8 +34,6 @@
   .vues { padding: 10px; display: grid; gap: 8px; }
   .vues img { width: 100%; border-radius: 8px; border: 1px solid var(--bord); background: #000; }
   .vues .legende { font-size: 11px; color: var(--att); }
-  .scene { font-size: 12px; padding: 0 10px 10px; color: var(--att); }
-  .scene b { color: var(--texte); font-weight: 600; }
   .chat { display: flex; flex-direction: column; min-height: 0; }
   .fil { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   .bulle { max-width: 78%; padding: 10px 13px; border-radius: var(--rayon); line-height: 1.45;
@@ -60,6 +58,19 @@
   .ligne.utilisateur, .ligne.reponse { border-left-color: var(--att); }
   main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; grid-column: 2; }
   .statut { font-size: 12px; color: var(--att); }
+  .mouv { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--att);
+          background: var(--surface-2); border: 1px solid var(--bord); border-radius: 999px;
+          padding: 5px 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mouv .point { width: 8px; height: 8px; border-radius: 50%; background: var(--att); }
+  .mouv.repos { color: var(--att); }
+  .mouv.repos .point { background: var(--ok); }
+  .mouv.actif { color: var(--texte); border-color: var(--accent); }
+  .mouv.actif .point { background: var(--accent); animation: battement 1s infinite ease-in-out; }
+  .mouv.plan { color: var(--alerte); border-color: var(--alerte); }
+  .mouv.plan .point { background: var(--alerte); animation: battement 1s infinite ease-in-out; }
+  .mouv.erreur { color: var(--ko); border-color: var(--ko); }
+  .mouv.erreur .point { background: var(--ko); }
+  @keyframes battement { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
   .scenarios { display: flex; gap: 6px; align-items: center; font-size: 13px; }
   select { background: var(--surface-2); border: 1px solid var(--bord); border-radius: 8px; padding: 6px; }
 </style>
@@ -76,10 +87,13 @@
     </select>
     <button id="charger">Charger</button>
   </div>
-  <button id="observer">Observer</button>
   <button id="stop" class="urgence">Stop</button>
+  <button id="reset-sandbox" title="Redémarre la sandbox (simulation + Gazebo)">Réinitialiser la simulation</button>
   <button id="reset">Nouvelle conversation</button>
   <div class="spacer"></div>
+  <div class="mouv repos" id="mouvement" title="État de mouvement du bras">
+    <span class="point"></span><span id="mouvement-texte">état du bras…</span>
+  </div>
   <div class="statut" id="statut">…</div>
 </header>
 
@@ -89,9 +103,7 @@
     <img id="imgTop" alt="vue du dessus">
     <div class="legende">Caméra sur la pince</div>
     <img id="imgGrip" alt="caméra pince">
-    <button id="rafraichir">Rafraîchir les images</button>
   </div>
-  <div class="scene" id="scene">Aucune observation.</div>
 </aside>
 
 <main>
@@ -118,6 +130,24 @@ function bulle(texte, classe) {
   d.textContent = texte;
   $("fil").appendChild(d);
   $("fil").scrollTop = $("fil").scrollHeight;
+  return d;
+}
+
+// La conversation vient du journal de l'agent : utilisateur -> moi, reponse -> lui.
+function dessinerConversation(liste) {
+  const fil = $("fil");
+  fil.innerHTML = "";
+  let precedent = null;
+  for (const l of liste || []) {
+    if (l.genre !== "utilisateur" && l.genre !== "reponse") continue;
+    const texte = (l.texte || "").trim();
+    if (!texte) continue;
+    // un même message noté deux fois de suite n'est affiché qu'une fois
+    if (precedent === texte) continue;
+    precedent = texte;
+    bulle(texte, l.genre === "utilisateur" ? "moi" : "lui");
+  }
+  fil.scrollTop = fil.scrollHeight;
 }
 
 function dessinerJournal(liste) {
@@ -135,14 +165,6 @@ function dessinerJournal(liste) {
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-}
-
-function dessinerScene(sc) {
-  const cubes = (sc.cubes || []).map(c => `${c.id} ${c.couleur} ${c.taille} (${c.x} m, ${c.y} m)`);
-  const plateaux = (sc.plateaux || []).map(p => `${p.id} ${p.couleur} (${p.x} m, ${p.y} m)`);
-  $("scene").innerHTML =
-    `<b>Cubes :</b> ${cubes.length ? cubes.join(" · ") : "aucun"}<br>` +
-    `<b>Plateaux :</b> ${plateaux.length ? plateaux.join(" · ") : "aucun"}`;
 }
 
 async function jget(url) { const r = await fetch(url); return r.json(); }
@@ -167,19 +189,57 @@ async function statut() {
     const st = await jget("/api/etat");
     if (st.erreur) throw new Error(st.erreur);
     const d = st.so101f || st;
-    const p = d.pose ? d.pose.data : d.pose;
-    $("statut").textContent = `connecté · ${d.status ? d.status.mode : ""} · x=${p.x.toFixed(3)} y=${p.y.toFixed(3)} z=${p.z.toFixed(3)}`;
-  } catch (e) { $("statut").textContent = "sandbox indisponible"; }
+    $("statut").textContent = `connecté · ${d.status ? d.status.mode : ""}`;
+    majMouvement(d.move ? d.move.data : d.move);
+  } catch (e) {
+    $("statut").textContent = "sandbox indisponible";
+    $("mouvement").className = "mouv erreur";
+    $("mouvement-texte").textContent = "état inconnu";
+  }
 }
 
-async function observer() {
+// État de mouvement du bras, tel que le rapporte la sandbox (move.data).
+function majMouvement(mv) {
+  const boite = $("mouvement");
+  const libelle = $("mouvement-texte");
+  mv = mv || {};
+  let classe = "repos";
+  let texte = "au repos";
+
+  if (mv.moving || mv.executing || mv.manipulator_executing || mv.gripper_executing) {
+    classe = "actif";
+    texte = "en mouvement";
+    const details = [];
+    if (mv.gripper_executing) details.push("pince");
+    if (mv.manipulator_executing) details.push("bras");
+    if (details.length) texte += " (" + details.join(" + ") + ")";
+  } else if (mv.planning) {
+    classe = "plan";
+    texte = "planification en cours";
+  } else if (mv.state && mv.state !== "idle") {
+    // état inattendu remonté par la sandbox (pause, erreur…) : on l'affiche tel quel
+    classe = "plan";
+    texte = mv.state;
+  } else if (mv.error_message) {
+    // au repos, mais la dernière action s'est terminée en erreur
+    classe = "erreur";
+    texte = "au repos · " + mv.error_message;
+  }
+
+  boite.className = "mouv " + classe;
+  libelle.textContent = texte;
+  boite.title = "État de mouvement du bras"
+    + (mv.state ? " · " + mv.state : "")
+    + (mv.error_message ? " · dernière erreur : " + mv.error_message : "");
+}
+
+async function rafraichir() {
   try {
-    const sc = await jpost("/api/observer");
-    dessinerScene(sc);
     const j = await jget("/api/journal");
+    dessinerConversation(j.journal || []);
     dessinerJournal(j.journal || []);
-    images();
-  } catch (e) { bulle("Observation impossible : " + e.message, "erreur"); }
+  } catch (e) { /* journal indisponible : on n'interrompt rien */ }
+  images();
 }
 
 async function envoyer() {
@@ -211,7 +271,7 @@ async function envoyer() {
     enDirect.remove();
     if (d.reponse) bulle(d.reponse, "lui");
     dessinerJournal(d.journal || []);
-    await observer();
+    await rafraichir();
   } catch (e) {
     flux.close();
     enDirect.remove();
@@ -226,19 +286,46 @@ $("envoyer").onclick = envoyer;
 $("texte").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); envoyer(); }
 });
-$("observer").onclick = observer;
-$("rafraichir").onclick = images;
 $("stop").onclick = () => jpost("/api/stop");
+$("reset-sandbox").onclick = async () => {
+  const b = $("reset-sandbox");
+  if (b.disabled) return;
+  b.disabled = true;
+  const libelle = b.textContent;
+  b.textContent = "Redémarrage…";
+  let message = "";
+  let genre = "lui";
+  try {
+    const r = await jpost("/api/reset-sandbox");
+    if (r && r.ok) {
+      message = "Sandbox redémarrée.";
+    } else {
+      genre = "erreur";
+      message = "Sandbox redémarrée, mais elle ne répond pas encore.";
+    }
+  } catch (e) {
+    genre = "erreur";
+    message = "Redémarrage impossible : " + e.message;
+  } finally {
+    b.disabled = false;
+    b.textContent = libelle;
+  }
+  // rafraichir() reconstruit le fil depuis le journal : on l'appelle AVANT
+  // d'ajouter la bulle, sinon elle est effacée aussitôt affichée.
+  await rafraichir();
+  if (message) bulle(message, genre);
+  statut();
+};
 $("reset").onclick = async () => { await jpost("/api/reinitialiser"); $("fil").innerHTML = ""; $("journal").innerHTML = ""; };
 $("charger").onclick = async () => {
   const s = $("scenario").value;
   if (!s) return;
-  try { await jpost("/api/scenario/" + s); await observer(); bulle("Scénario " + s + " chargé.", "lui"); }
+  try { await jpost("/api/scenario/" + s); await rafraichir(); bulle("Scénario " + s + " chargé.", "lui"); }
   catch (e) { bulle("Chargement impossible : " + e.message, "erreur"); }
 };
 
-images(); statut(); observer();
-setInterval(statut, 4000);
+images(); statut(); rafraichir();
+setInterval(statut, 1000);
 setInterval(images, 5000);
 </script>
 </body>
