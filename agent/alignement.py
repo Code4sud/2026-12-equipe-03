@@ -21,7 +21,9 @@ import time
 
 import numpy as np
 
-SEUIL_PROFONDEUR = 25      # le bras est plus près de la caméra que la scène
+SEUIL_PROFONDEUR = 40      # le bras est plus près de la caméra que la scène
+                           # (40 mm comme calibration.py : les cubes font 25 mm,
+                           # 25 les faisait entrer dans le masque à un point près)
 SEUIL_RGB = 55             # ou bien sa couleur a changé nettement
 ZONE = (180, 1100, 120, 700)   # u_min, u_max, v_min, v_max de la table dans l'image
 

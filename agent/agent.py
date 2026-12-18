@@ -367,6 +367,11 @@ class Agent:
         prof = objet.get("profondeur")
         if prof is None or not fond:
             return {}
+        if objet.get("profondeur_incertaine"):
+            # la region etait (en partie) masquee par le bras : la profondeur lue
+            # est celle du bras, pas du dessus de l'objet. On ne transmet aucune
+            # hauteur : le modele doit re-observer plutot que viser haut.
+            return {"profondeur": prof, "profondeur_incertaine": True}
         hauteur_mm = round(float(fond) - float(prof), 1)
         return {"profondeur": prof, "hauteur_mm": hauteur_mm}
 

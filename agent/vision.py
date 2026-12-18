@@ -17,6 +17,8 @@ AIRE_CUBE_MIN = 120       # pixels
 AIRE_CUBE_MAX = 2500
 AIRE_PLATEAU_MIN = 2500   # un plateau est grand
 ECART_SOL_MM = 8          # un cube dépasse du sol en profondeur
+SEUIL_BRAS_MM = 40        # un pixel rendu à fond-40 ou plus haut est le bras
+MIN_FOND_PX = 200         # un niveau du fond doit occuper au moins ce nombre de px
 
 
 def _hsv(rgb: np.ndarray):
@@ -86,11 +88,36 @@ def nom_couleur(rgb_moyen) -> str:
     return "rose"
 
 
+def _fond_scene(profondeur: np.ndarray) -> float | None:
+    """Profondeur du tapis (sol), EXCLUANT le bras.
+
+    Le sol est toujours la chose la plus LOIN de la camera du dessus (tout ce
+    qui est pose dessus est plus proche) : le fond est donc le PLUS GRAND
+    niveau rendu par un groupe d'au moins MIN_FOND_PX pixels. La mediane
+    glissait vers la profondeur du bras quand celui-ci couvrait plus de la
+    moitie du champ ; le max des niveaux dominants tient dans ce cas.
+    """
+    valides = profondeur[profondeur > 0]
+    if not valides.size:
+        return None
+    vals, counts = np.unique(valides, return_counts=True)
+    dominants = vals[counts >= MIN_FOND_PX]
+    if dominants.size:
+        return float(dominants.max())
+    return float(np.median(valides))  # sol absent du champ (cas limite)
+
+
 def segmenter(rgb: np.ndarray, profondeur: np.ndarray | None = None) -> dict:
     """Repère les objets colorés de la scène.
 
     Retourne {"cubes": [...], "plateaux": [...]}, chaque objet avec son
     centre en pixels, sa taille en pixels et sa couleur.
+
+    La profondeur de chaque objet est lue UNIQUEMENT sur les pixels de scene
+    (pas les zeros hors-scene, pas le bras qui passe devant) : un cube moitie
+    masque par la pince garde la profondeur de sa partie visible. Si plus de
+    la moitie des pixels de l'objet ont du etre ecartes, le champ
+    "profondeur_incertaine" vaut True.
     """
     teinte, sat, _ = _hsv(rgb)
     colore = sat > SOL_COULEUR
@@ -110,9 +137,7 @@ def segmenter(rgb: np.ndarray, profondeur: np.ndarray | None = None) -> dict:
     cubes, plateaux = [], []
     fond_prof = None
     if profondeur is not None:
-        valides = profondeur[profondeur > 0]
-        if valides.size:
-            fond_prof = float(np.median(valides))  # profondeur du tapis
+        fond_prof = _fond_scene(profondeur)  # profondeur du tapis, hors bras
 
     for couleur, masque_famille in familles.items():
         masque = colore & masque_famille
@@ -128,7 +153,25 @@ def segmenter(rgb: np.ndarray, profondeur: np.ndarray | None = None) -> dict:
             rgb_moyen = rgb[ys, xs].mean(axis=0)
             larg_px = int(xs.max() - xs.min() + 1)
             haut_px = int(ys.max() - ys.min() + 1)
-            prof_med = float(np.median(profondeur[region])) if profondeur is not None else None
+            prof_med = None
+            prof_incertaine = False
+            if profondeur is not None:
+                brut_region = profondeur[region]
+                valides_region = brut_region[brut_region > 0]
+                if fond_prof is not None:
+                    scene = brut_region[(brut_region > 0)
+                                        & (brut_region >= fond_prof - SEUIL_BRAS_MM)]
+                else:
+                    scene = valides_region
+                if scene.size:
+                    prof_med = float(np.median(scene))
+                    if valides_region.size and scene.size < valides_region.size / 2:
+                        prof_incertaine = True
+                elif valides_region.size:
+                    # toute la region est masquee par le bras : hauteur douteuse,
+                    # on retombe sur la mediane brute (jamais sur un faux 0)
+                    prof_med = float(np.median(valides_region))
+                    prof_incertaine = True
 
             # Un cube surélevé ou petit ; un plateau posé au sol ou grand.
             surleve = (
@@ -149,6 +192,8 @@ def segmenter(rgb: np.ndarray, profondeur: np.ndarray | None = None) -> dict:
                 "profondeur": prof_med,
                 "rgb": [int(c) for c in rgb_moyen],
             }
+            if prof_incertaine:
+                objet["profondeur_incertaine"] = True
             if est_plateau:
                 objectif = plateaux
             elif aire <= AIRE_CUBE_MAX:
