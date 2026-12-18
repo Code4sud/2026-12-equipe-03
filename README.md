@@ -96,7 +96,7 @@ $env:SANDBOX_URL = "<URL_de_base_du_simulateur>"
 | [Calibration](agent/calibration.py) | Convertit les positions dans l’image en coordonnées estimées dans le repère du bras. |
 | [Alignement](agent/alignement.py) | Mesure la relation locale entre mouvements et pixels pour corriger la visée. |
 | [Client du simulateur](agent/sandbox.py) | Lit les images et l’état du robot et transmet les commandes via HTTPX. |
-| [Serveur](agent/server.py) | Relie FastAPI au [chat](agent/static/index.html), aux [caméras](agent/static/vues.html) et au journal des actions. |
+| [Serveur](agent/server.py) | Relie FastAPI au [chat](index.html), aux [caméras](agent/static/vues.html) et au journal des actions. |
 
 ## Équipe 03
 

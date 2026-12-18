@@ -38,7 +38,8 @@ class Message(BaseModel):
 
 @app.get("/")
 def accueil():
-    return FileResponse(STATIQUE / "index.html")
+    # page unique du projet, à la racine (celle publiée sur GitHub Pages)
+    return FileResponse(RACINE / "index.html")
 
 
 @app.get("/api/etat")
