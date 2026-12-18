@@ -11,6 +11,7 @@ est rejoué, et la pince est confirmée par la position réelle de l'articulatio
 import io
 import os
 import time
+import threading
 from typing import Optional, Tuple
 
 import numpy as np
@@ -40,24 +41,32 @@ class Sandbox:
         self.sim_url = os.environ.get("IQ_SIM_URL", self.base.replace(":3", ":6", 1))
         self.session = requests.Session()
         self.timeout = timeout
+        self._req_lock = threading.Lock()
+        self._last_request_at = 0.0
+        self._min_request_interval = float(os.environ.get("IQ_MIN_REQUEST_INTERVAL", "0.25"))
 
     # ------------------------- low level -------------------------
 
     def _req(self, method: str, path: str, **kw):
         url = self.base + path
         last = None
-        for attempt in range(4):
-            try:
-                r = self.session.request(method, url, timeout=self.timeout, **kw)
-                if r.status_code >= 500:
-                    last = SandboxError(f"{method} {path} -> HTTP {r.status_code}")
-                    time.sleep(1.0 + attempt)
-                    continue
-                r.raise_for_status()
-                return r
-            except (requests.ConnectionError, requests.Timeout) as e:
-                last = e
-                time.sleep(1.0 + attempt)
+        with self._req_lock:
+            for attempt in range(5):
+                elapsed = time.monotonic() - self._last_request_at
+                if elapsed < self._min_request_interval:
+                    time.sleep(self._min_request_interval - elapsed)
+                try:
+                    self._last_request_at = time.monotonic()
+                    r = self.session.request(method, url, timeout=self.timeout, **kw)
+                    if r.status_code >= 500:
+                        last = SandboxError(f"{method} {path} -> HTTP {r.status_code}")
+                        time.sleep(min(3.0, 0.5 + attempt))
+                        continue
+                    r.raise_for_status()
+                    return r
+                except (requests.ConnectionError, requests.Timeout) as e:
+                    last = e
+                    time.sleep(min(3.0, 0.5 + attempt))
         raise SandboxError(f"{method} {url} failed after retries: {last}")
 
     def get_json(self, path: str) -> dict:
@@ -104,7 +113,7 @@ class Sandbox:
         """Déplace la pointe de la pince en (x, y, z) mètres (repère base_link)."""
         out = self.post_json("/move/pose/manipulator", {"x": x, "y": y, "z": z})
         if wait:
-            out["final"] = self.wait_motion(poll, max_wait)
+            out["final"] = self.wait_motion(max(poll, 0.5), max_wait)
         return out
 
     def move_gripper(self, target: float, wait: bool = True, poll: float = 0.25,
@@ -139,8 +148,11 @@ class Sandbox:
     def wait_motion(self, poll: float = 0.25, max_wait: float = 60.0) -> dict:
         """Bloque jusqu'à la fin du mouvement courant ; rend le dernier état."""
         t0 = time.time()
+        poll = max(poll, 0.5)
         last = self.motion()
-        while self.is_busy():
+        while (last.get("planning") or last.get("executing")
+               or last.get("manipulator_executing")
+               or last.get("gripper_executing") or last.get("moving")):
             if time.time() - t0 > max_wait:
                 raise SandboxError("motion timeout after %.0fs" % (time.time() - t0))
             time.sleep(poll)

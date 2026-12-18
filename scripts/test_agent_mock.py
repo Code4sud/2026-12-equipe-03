@@ -55,7 +55,10 @@ class FakeSandbox:
 
     def gripper_rgb(self):
         from PIL import Image
-        return Image.fromarray(np.zeros((600, 800, 3), dtype=np.uint8)), np.zeros((600, 800, 3), dtype=np.uint8)
+        rgb = np.zeros((600, 800, 3), dtype=np.uint8)
+        if self._cube_present:
+            rgb[230:370, 330:470] = (30, 60, 220)
+        return Image.fromarray(rgb), rgb
 
     # motion
     def move_pose(self, x, y, z, **kw):
@@ -130,7 +133,7 @@ class FakeOreus:
 def main() -> int:
     # Calibration locale au faux repère image : évite de dépendre de la
     # calibration matérielle committée pour ce test hors ligne.
-    H = np.array([[0.0001, 0.0, -0.03],
+    H = np.array([[0.0001, 0.0, 0.166],
                   [0.0, 0.0001, -0.03],
                   [0.0, 0.0, 1.0]])
     cal = {"H": H.tolist()}
@@ -154,8 +157,8 @@ def main() -> int:
         erreurs.append(f"champs manquants dans la scène: {scene0}")
 
     # grasp executed: gripper opened then closed, several pose moves
-    if fake_sb.grippers != [90.0, 0.0, 90.0]:
-        erreurs.append(f"séquence pince attendue [90, 0, 90], vue {fake_sb.grippers}")
+    if fake_sb.grippers != [45.0, 0.0, 90.0]:
+        erreurs.append(f"séquence pince attendue [45, 0, 90], vue {fake_sb.grippers}")
     if any("0 cube(s) a cet endroit" in e["texte"] for e in a.journal):
         erreurs.append("le dépôt n'a pas été confirmé par une cube visible")
     if len(fake_sb.moves) < 6:

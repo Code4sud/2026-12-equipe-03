@@ -26,15 +26,16 @@ A chaque tour vous recevez un JSON avec "instruction" (mission en francais),
 "scene" (objets visibles : id, kind cube|tray, color, size petit|moyen|grand,
 x et y en metres), "held" (id de l'objet tenu ou null), "history" (actions deja
 executees et leurs verifications), "failure" (rapport du dernier echec ou
-null).
+null). Python execute toutes les actions techniques ; vous ne produisez pas
+d'appels REST, de coordonnees ou de commandes moteur.
 
 Vous repondez par EXACTEMENT UN objet JSON, sans markdown, ni prose :
-- {"action":"grasp","object":"<id_cube>"}
-- {"action":"place","destination":"<id_tray>"}
-- {"action":"verify","expectation":"<francais>"}
-- {"action":"ask","question":"<francais>"}
-- {"action":"done","explanation":"<francais>"}
-- {"action":"impossible","explanation":"<francais>"}
+- {"action":"grasp","object":"<id_cube>","narration":"<francais>"}
+- {"action":"place","destination":"<id_tray>","narration":"<francais>"}
+- {"action":"verify","expectation":"<francais>","narration":"<francais>"}
+- {"action":"ask","question":"<francais>","narration":"<francais>"}
+- {"action":"done","explanation":"<francais>","narration":"<francais>"}
+- {"action":"impossible","explanation":"<francais>","narration":"<francais>"}
 
 Regles :
 1. Referer les objets UNIQUEMENT par leur id de la "scene".
@@ -49,7 +50,14 @@ Regles :
 5. verify obligatoire apres le dernier placement d'une mission.
 6. Saisir avant de poser ; impossible de saisir si held est non nul.
 7. "object" et "destination" sont OBLIGATOIRES et doivent etre exactement
-   des "id" de la "scene". Toutes les chaines pour l'utilisateur en francais."""
+   des "id" de la "scene".
+8. Si "failure" contient un echec Python, ne rejouez pas aveuglement : demander
+   une nouvelle observation, demander clarification ou declarer impossible selon
+   l'incertitude. Ne produisez pas de coordonnees de secours.
+9. Ne reclamez pas de succes final sans une verification presente dans l'historique.
+10. "narration" est reservee au francais courant, sans JSON, champ technique,
+    coordonnee brute ou raisonnement interne. Une a deux phrases suffisent.
+Toutes les chaines pour l'utilisateur en francais."""
 
 
 def load_env(path: str = None):
@@ -205,6 +213,9 @@ class OreusAgent:
             raise OreusAgentError(f"grasp without object: {action}")
         if name == "place" and not action.get("destination"):
             raise OreusAgentError(f"place without destination: {action}")
+        narration = action.get("narration")
+        if narration is not None and not isinstance(narration, str):
+            raise OreusAgentError(f"narration must be text: {action}")
         return action
 
 

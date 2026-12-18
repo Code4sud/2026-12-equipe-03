@@ -93,7 +93,7 @@ def image(nom: str):
     return JSONResponse({"image": base64.b64encode(buf.getvalue()).decode()})
 
 
-FPS = 15  # images par seconde du flux vidéo
+FPS = 5  # conserver une lecture fluide sans saturer la passerelle sandbox
 
 
 def _image_jpeg(nom: str) -> bytes:

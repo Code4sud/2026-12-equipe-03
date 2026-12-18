@@ -225,11 +225,17 @@ async function jpost(url, corps) {
 }
 
 function majStatut() {
-  fetch("/api/etat").then((r) => r.json()).then((st) => {
-    if (st.erreur) throw new Error(st.erreur);
+  fetch("/api/etat").then(async (r) => {
+    const st = await r.json().catch(() => ({}));
+    if (r.status === 503) throw new Error("sandbox");
+    if (!r.ok) throw new Error("server");
+    if (st.erreur) throw new Error("sandbox");
+    return st;
+  }).then((st) => {
     const d = st.so101f || st;
-    const p = d.pose ? d.pose.data : d.pose;
-    const cl = (v, n) => (v === undefined || v === null ? "—" : v.toFixed(n));
+    const p = d.pose && d.pose.data ? d.pose.data : d.pose;
+    if (!p) throw new Error("sandbox");
+    const cl = (v, n) => (typeof v === "number" ? v.toFixed(n) : "—");
     // bandeau d'état : connexion, pose, orientation, joints, pince, mouvement
     const lien = d.status || {};
     $("etat-lien").innerHTML = lien.connected === false
@@ -248,12 +254,17 @@ function majStatut() {
       ? `<span class="ok">en mouvement</span>${mv.state ? " · " + mv.state : ""}`
       : (mv.state ? mv.state : "au repos") + (mv.error_message ? ` · <span class="ko">${mv.error_message}</span>` : "");
     $("statut").textContent =
-      `connecté · x=${p.x.toFixed(3)} y=${p.y.toFixed(3)} z=${p.z.toFixed(3)}`;
+      `connecté · x=${cl(p.x, 3)} y=${cl(p.y, 3)} z=${cl(p.z, 3)}`;
     $("pastille").className = "pastille";
-  }).catch(() => {
-    $("statut").textContent = "sandbox indisponible";
+  }).catch((e) => {
+    if (e.message === "sandbox") {
+      $("statut").textContent = "sandbox indisponible";
+      $("etat-lien").innerHTML = `<span class="ko">sandbox indisponible</span>`;
+    } else {
+      $("statut").textContent = "serveur indisponible";
+      $("etat-lien").innerHTML = `<span class="ko">serveur indisponible</span>`;
+    }
     $("pastille").className = "pastille hors";
-    $("etat-lien").innerHTML = `<span class="ko">sandbox indisponible</span>`;
   });
 }
 
@@ -358,9 +369,11 @@ function dessinerConversation(journal) {
   const fil = $("fil");
   fil.innerHTML = "";
   const echanges = (journal || []).filter(
-    (l) => l.genre === "utilisateur" || l.genre === "reponse",
+    (l) => ["utilisateur", "narration", "reponse"].includes(l.genre),
   );
-  for (const l of echanges) bulle(l.texte, l.genre === "utilisateur" ? "moi" : "lui");
+  for (const l of echanges) {
+    bulle(l.texte, l.genre === "utilisateur" ? "moi" : "lui");
+  }
   if (!echanges.length) {
     const d = document.createElement("div");
     d.className = "vide";
@@ -433,7 +446,9 @@ $("nouvelle").onclick = async () => {
 };
 
 majStatut();
-setInterval(majStatut, 4000);
+setInterval(() => {
+  if (!document.hidden) majStatut();
+}, 10000);
 majConversation();
 setInterval(majConversation, 5000);
 </script>

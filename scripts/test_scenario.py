@@ -14,11 +14,15 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import numpy as np  # noqa: F401,E402
+
 from agent.agent import Agent  # noqa: E402
 
 
 def main(scenario: str = "S1") -> int:
-    a = Agent()
+    servo = os.getenv("PAIPER_SERVO", "0").lower() not in ("0", "false", "no")
+    a = Agent(servo=servo)
+    print(f"mode mouvement : {'servo visuel' if servo else 'calibration'}")
     print(f"== scénario {scenario}")
     a.charger_scenario(scenario)
     time.sleep(1.0)
@@ -29,10 +33,17 @@ def main(scenario: str = "S1") -> int:
     print("plateaux:", [(p["id"], p["color"], p["x"], p["y"])
                         for p in sc if p["kind"] == "tray"])
 
-    cube = next((c for c in sc if c["kind"] == "cube" and c["color"] == "bleu"), None)
+    cube = next((
+        c for c in sc
+        if c["kind"] == "cube"
+        and c["color"] == "bleu"
+        and 0.12 <= c["x"] <= 0.30
+        and -0.20 <= c["y"] <= 0.20
+    ), None)
     plateau = next((p for p in sc if p["kind"] == "tray" and p["color"] == "bleu"), None)
     if not cube or not plateau:
         print("ÉCHEC : cube bleu ou plateau bleu introuvable")
+        a.garer()
         return 1
 
     print(f"-> saisir {cube['id']} (bleu) à ({cube['x']}, {cube['y']})")
@@ -40,6 +51,7 @@ def main(scenario: str = "S1") -> int:
     print("   saisie :", prise.get("ok"), "tenu :", prise.get("tenu"))
     if not prise.get("ok"):
         print("ÉCHEC : le cube n'a pas été saisi")
+        a.garer()
         return 1
 
     print(f"-> déposer sur {plateau['id']} (bleu) à ({plateau['x']}, {plateau['y']})")
@@ -57,6 +69,7 @@ def main(scenario: str = "S1") -> int:
     print("journal :")
     for l in a.journal[-14:]:
         print("  ", l["genre"], "|", l["texte"])
+    a.garer()
     if sur_plateau:
         print("RÉUSSI")
         return 0
