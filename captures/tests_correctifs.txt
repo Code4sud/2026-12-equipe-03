@@ -1,0 +1,39 @@
+TESTS DES CORRECTIFS PROFONDEUR
+================================================================
+
+A. NON-REGRESSION (captures reelles de la session)
+  [OK ] fond = 1009 (sol) : fond=1009.0
+  [OK ] 3 cubes vus : n=3
+  [OK ] 1 plateau vu
+  [OK ] hauteurs cubes = 25 mm : [25.0, 25.0, 25.0]
+  [OK ] aucun flag incertain
+  [OK ] plateau hauteur 2 mm (pose au sol) : prof=1007.0
+
+B. PREUVE R1 : bras couvrant plus de la moitie du champ
+  ancien fond (mediane des valides) : 1004.0 mm (glisse vers le bras)
+  nouveau fond (_fond_scene) : 1009.0 mm
+  [OK ] fond reste le sol (1009) : 1009.0
+  hauteurs cubes : [25.0, 25.0, 220.0] | flags incertains : {'rouge': True, 'bleu': None, 'jaune': None}
+  [OK ] aucune hauteur negative : [25.0, 25.0, 220.0]
+  [OK ] fond reste le sol : nouveau fond = 1009
+  [OK ] cube rouge (tout sous le bras) flagge incertain : {'rouge': True, 'bleu': None, 'jaune': None}
+  [OK ] _hauteur ne transmet PAS de hauteur fausse (pas de hauteur_mm) : {"profondeur": 789.0, "profondeur_incertaine": true}
+  [OK ] cubes hors zone bras non flaggues : {'rouge': True, 'bleu': None, 'jaune': None}
+
+C. PREUVE R2 : cube moitie masque par le bras
+  prof_med=984.0 hauteur=25.0 mm incertain=None
+  [OK ] prof_med reste 984 (partie visible) : 984.0
+  [OK ] hauteur reste 25 mm (pas 220)
+  [OK ] profondeur_incertaine=None (partie visible domine)
+
+D. PREUVE R2bis : cube TOUT masque par le bras
+  prof_med=789.0 hauteur=220.0 mm incertain=True
+  [OK ] profondeur_incertaine=True
+  [OK ] prof_med non falsifie a 789 sans flag : prof=789.0
+
+E. PREUVE SEUIL MASQUE DU BRAS (SEUIL=40)
+  [OK ] cube 25 mm hors masque : 0 px
+  [OK ] objet 50 mm dans le masque : 3600 px
+
+SYNTHESE :
+  RESULTAT GLOBAL : TOUS LES TESTS PASSENT

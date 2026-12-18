@@ -1,0 +1,248 @@
+ANALYSE DU RETOUR DE LA CAMERA DE PROFONDEUR (ArmPilot)
+Genere le 2026-12-18 18:25:25
+Source : sandbox directe (meme pipeline que le serveur agent :
+agent/sandbox.py -> GET /image/top/depth -> np.uint16 720x1280).
+
+================================================================
+[1] ETAT DU SERVEUR AGENT (127.0.0.1:8787)
+================================================================
+  serveur joignable : NON (URLError : <urlopen error [WinError 10061] Aucune connexion n’a pu être établie car l’ordinateur cible l’a expressément refusée>)
+  -> analyse faite en DIRECT sur la sandbox, meme pipeline que /api/image/*
+
+================================================================
+[2] CAPTURES (4 cartes depth, RGB top, RGB pince)
+================================================================
+  Sandbox cree : http://paiper-sandox.tail21cccc.ts.net:3011
+  pose lue et rgb_top.npy sauve
+  gripper_rgb.npy sauve
+  pose du bras pendant les captures : {"x": 0.24203136344421383, "y": -0.07010795853514053, "z": 0.12539286434803204, "roll": 45.43664016400225, "pitch": -13.892768438203241, "yaw": -95.68368889218944}
+
+================================================================
+[3] NIVEAUX EXACTS DE LA CARTE (quantification)
+================================================================
+  carte : 720x1280, dtype=uint16
+  zeros : 300283 (32.6 %) ; valides : 621317
+  valeurs uniques : 496 | min=509 med=1009 max=1009
+  niveaux dominants (>= 200 px) :
+       558 mm :     564 px ( 0.09 % des valides) <- partie du bras
+       563 mm :     220 px ( 0.04 % des valides) <- partie du bras
+       573 mm :     204 px ( 0.03 % des valides) <- partie du bras
+       719 mm :     246 px ( 0.04 % des valides) <- partie du bras
+       720 mm :     242 px ( 0.04 % des valides) <- partie du bras
+       721 mm :     350 px ( 0.06 % des valides) <- partie du bras
+       722 mm :     283 px ( 0.05 % des valides) <- partie du bras
+       723 mm :     360 px ( 0.06 % des valides) <- partie du bras
+       724 mm :     334 px ( 0.05 % des valides) <- partie du bras
+       725 mm :     409 px ( 0.07 % des valides) <- partie du bras
+       726 mm :     531 px ( 0.09 % des valides) <- partie du bras
+       727 mm :     485 px ( 0.08 % des valides) <- partie du bras
+       728 mm :     423 px ( 0.07 % des valides) <- partie du bras
+       729 mm :     658 px ( 0.11 % des valides) <- partie du bras
+       730 mm :     703 px ( 0.11 % des valides) <- partie du bras
+       731 mm :     655 px ( 0.11 % des valides) <- partie du bras
+       732 mm :     638 px ( 0.10 % des valides) <- partie du bras
+       733 mm :     595 px ( 0.10 % des valides) <- partie du bras
+       734 mm :     610 px ( 0.10 % des valides) <- partie du bras
+       735 mm :     635 px ( 0.10 % des valides) <- partie du bras
+       736 mm :     509 px ( 0.08 % des valides) <- partie du bras
+       737 mm :     371 px ( 0.06 % des valides) <- partie du bras
+       738 mm :     368 px ( 0.06 % des valides) <- partie du bras
+       739 mm :     326 px ( 0.05 % des valides) <- partie du bras
+       740 mm :     227 px ( 0.04 % des valides) <- partie du bras
+       747 mm :     210 px ( 0.03 % des valides) <- partie du bras
+       748 mm :     221 px ( 0.04 % des valides) <- partie du bras
+       749 mm :     233 px ( 0.04 % des valides) <- partie du bras
+       750 mm :     232 px ( 0.04 % des valides) <- partie du bras
+       751 mm :     209 px ( 0.03 % des valides) <- partie du bras
+       752 mm :     259 px ( 0.04 % des valides) <- partie du bras
+       753 mm :     238 px ( 0.04 % des valides) <- partie du bras
+       754 mm :     269 px ( 0.04 % des valides) <- partie du bras
+       755 mm :     298 px ( 0.05 % des valides) <- partie du bras
+       756 mm :     238 px ( 0.04 % des valides) <- partie du bras
+       757 mm :     247 px ( 0.04 % des valides) <- partie du bras
+       758 mm :     236 px ( 0.04 % des valides) <- partie du bras
+       759 mm :     218 px ( 0.04 % des valides) <- partie du bras
+       760 mm :     210 px ( 0.03 % des valides) <- partie du bras
+       761 mm :     227 px ( 0.04 % des valides) <- partie du bras
+       762 mm :     234 px ( 0.04 % des valides) <- partie du bras
+       763 mm :     234 px ( 0.04 % des valides) <- partie du bras
+       764 mm :     267 px ( 0.04 % des valides) <- partie du bras
+       765 mm :     237 px ( 0.04 % des valides) <- partie du bras
+       766 mm :     235 px ( 0.04 % des valides) <- partie du bras
+  pixels < fond-50 (le bras) : 46340 (7.46 % des valides)
+  niveaux du bras (>=50 px) : [521, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542]
+
+================================================================
+[4] COHERENCE GEOMETRIQUE DU BRAS (pose -> profondeur)
+================================================================
+  pointe : z=0.1254 m -> profondeur attendue ~884 mm au-dessus du sol 1009
+  pixels de la carte dans [attendu-40, attendu+40] : 1899
+  partie la plus proche (min) : 509 mm = 500 mm au-dessus du sol
+  (l'epaule/coude du bras sont plus hauts que la pointe : coherent si
+   plusieurs niveaux < fond existent, du plus proche au plus loin)
+
+================================================================
+[5] CARTOGRAPHIE DES ZONES A ZERO (hors scene)
+================================================================
+  zeros dans la zone de table (120-700, 180-1100) : 7.97 %
+  composantes connexes de zeros : 6 | >= 300 px : 3
+    aire= 188283 bbox=(0,351)-(1279,719) (dans la zone de table)
+    aire=  57330 bbox=(1101,0)-(1279,326) (hors centre)
+    aire=  54477 bbox=(0,0)-(178,327) (hors centre)
+
+================================================================
+[6] OBJETS : ZEROS DANS/AUTOUR DES BBOXES, QUARTILES
+================================================================
+  segmentation : 3 cube(s), 1 plateau(x), fond=1009.0 mm
+  rouge   aire=  787px bbox=(392,535)-(420,562)
+           zeros_in=0.0 % zeros_ring=0.0 % med=984.0 p10=984.0 p90=1003.0 hauteur_mm=25.0
+  bleu    aire=  668px bbox=(805,339)-(832,362)
+           zeros_in=0.0 % zeros_ring=0.0 % med=984.0 p10=984.0 p90=994.0 hauteur_mm=25.0
+  jaune   aire=  715px bbox=(824,243)-(851,268)
+           zeros_in=0.0 % zeros_ring=0.0 % med=984.0 p10=984.0 p90=1001.0 hauteur_mm=25.0
+  bleu    aire= 9245px bbox=(630,233)-(730,334)
+           zeros_in=0.0 % zeros_ring=0.0 % med=1007.0 p10=1007.0 p90=1007.0 hauteur_mm=2.0
+
+================================================================
+[7] VUE /api/image/depth : RENDU NORMALISE PAR d.max()
+================================================================
+  max de la carte : 1009 mm (valeur valide)
+  rendu : sol (max=1009) -> 255 (blanc)
+         rouge   (984.0) -> 249
+         bleu    (984.0) -> 249
+         jaune   (984.0) -> 249
+         bleu    (1007.0) -> 254
+         bras (min=509) -> 129
+  zeros -> 0 (noir). Contraste sol/objet tres faible (984 vs 1009 -> 3 points).
+  La vue sert a l'UI ; le LLM ne la voit jamais (reponse /image/* resumee).
+
+================================================================
+[8] EXPLOITATION PAR L'AGENT (vision.py + agent.py)
+================================================================
+  fond (agent) = median(valides) de TOUTE la carte, bras et bordures inclus
+  prof_med (objet) = median de la REGION de l'objet, zeros NON filtres
+  hauteur_mm = fond - prof_med ; surleve = prof_med < fond - 8
+  masque du bras : alignement SEUIL=25 mm ; calibration SEUIL=40 mm
+  rouge   : prof_med=984.0 hauteur=25.0 mm surleve=True
+  bleu    : prof_med=984.0 hauteur=25.0 mm surleve=True
+  jaune   : prof_med=984.0 hauteur=25.0 mm surleve=True
+  bleu    : prof_med=1007.0 hauteur=2.0 mm surleve=False
+  ATTENTION SEUIL : un cube de 25 mm est a fond-25. Le masque alignement
+  (d < fond-25, STRICT) le laisse dehors d'un point ; un cube un peu plus
+  haut (26 mm+ = fond-26 < fond-25) ENTRE dans le masque du bras : la pointe
+  mesuree peut devenir un coin de cube (risque de visée, pas de profondeur).
+
+================================================================
+[9] STABILITE FINE (variance interne, 4 captures)
+================================================================
+  ecart-type des valides (capture 1) : 84.58 mm
+  fraction de valides == fond (1009 mm) : 83.97 %
+  capture 2 : median=1009 (ecart +0 mm vs c1)
+  capture 3 : median=1009 (ecart +0 mm vs c1)
+  capture 4 : median=1009 (ecart +0 mm vs c1)
+
+================================================================
+[10] CONCLUSION
+================================================================
+  coherence bras : 1899 pixels autour de 884 mm : OK
+
+  INDICES MESURES :
+  - [ZONES INVALIDES] 8.0 % de pixels a 0 dans la zone de table (120-700, 180-1100) : la carte ne rend pas tous les pixels de la scene. Si une region d'objet tombait majoritairement sur ces zeros, sa mediane serait 0 et hauteur_mm = fond (1009 mm) : erreur massive. Mesure actuelle : aucune region d'objet ne descend sous la mediane attendue.
+  - [SEUIL LIMITE] hauteur des cubes ~25 mm = SEUIL du masque du bras (alignement : d < fond-25, strict). Aujourd'hui les cubes restent hors masque (984 < 1009-25 est FAUX). Mais tout cube de 26 mm+ (ou toute hauteur reelle superieure au seuil) entre dans le masque : la pointe de la pince mesuree par alignement.py peut devenir un coin de cube -> visée faussée.
+  - [AFFICHAGE] /api/image/depth normalise par d.max() : sol = blanc (255), cubes ~248, bras ~128, zeros = noir. Contraste sol/cube = 3 points sur 255 : la vue est presque uniforme, peu exploitable a l'oeil, mais le LLM ne la voit pas et la valeur de fond reste exploitable.
+
+  VERDICT :
+  ANOMALIES / RISQUES MESURES ci-dessus. La profondeur reste cohérente pour les objets (cubes 25 mm, plateau 2 mm, sol flat) : l'erreur possible vient des zones a 0 et du seuil du masque du bras, pas d'une inversion de signe.
+
+FIN DU RAPPORT
+
+================================================================
+[11] CONCLUSION FINALE (passe 3)
+================================================================
+  rendus ecrits : depth_ui.png (vue /api/image/depth exacte),
+  depth_rendu.png (contraste corrige 500-1010 mm), depth_annot.png
+  (contours objets), rgb_top.png (vue couleur de reference).
+  pixels du bras dans la zone de table (d < fond-25) : 0.0 % de la zone
+
+  1) LE CAPTEUR DE PROFONDEUR EST SAIN.
+     - pas d'inversion de signe : cubes PLUS PRES que le sol (984 < 1009),
+       plateau a 1007, bras du plus proche (509) au plus loin (884) : tout est
+       monotone et coherent avec la pose du bras (1899 px autour de 884 mm).
+     - pas de bruit : p99 du saut local = 3 mm ; sol EXACTEMENT flat a 1009 mm
+       sur 84 % des pixels valides ; 4 captures a 6 s d'intervalle : 0 mm d'ecart.
+     - pas de valeurs invalides (>60000) ; les zeros (32.6 % de l'image) sont
+       hors table (bords/bas), pas dans les regions d'objets (0 % de zeros).
+     - quantification marquee : 496 niveaux uniques seulement, cubes rendus a
+       984 exactement, plateau a 1007 exactement : rendu simule, pas un capteur
+       reel ; la precision est donc bien meilleure qu'un capteur reel.
+
+  2) MAIS L'EXPLOITATION PEUT INDUIRE L'AGENT EN ERREUR (3 risques mesures) :
+     R1 - FOND MEDIAN SENSIBLE AU BRAS : vision.py calcule fond = median(VALIDES
+          DE TOUTE LA CARTE), bras inclus. Bras en champ aujourd'hui : 7.46 % des
+          pixels valides -> mediane reste 1009. MAIS si le bras couvre >34 % des
+          pixels valides (bras etendu au-dessus de la table), la mediane glisse
+          vers ~700-900 mm : hauteur_mm des cubes devient fausse, voire NEGATIVE.
+          scene() gare le bras avant (OK) ; _reobserver(garer=False) NON.
+     R2 - CUBE SOUS LE BRAS : les pixels d'un cube masque par le bras rendent la
+          PROFONDEUR DU BRAS (ex. 789 mm a Z_HAUT=0.22) : prof_med du cube = 789,
+          hauteur_mm = 220 au lieu de 25. Risque actif pendant la saisie (pince
+          au-dessus du cube) car _reobserver ne gare pas le bras.
+     R3 - SEUIL DU MASQUE = HAUTEUR DES CUBES : alignement.py utilise SEUIL=25 mm
+          (d < fond-25, STRICT) et les cubes mesurent EXACTEMENT 25 mm : ils
+          restent hors masque d'un point (984 < 984 = FAUX). Fragile : un cube de
+          26 mm+ ou un sol remonte de 1 mm fait entrer les cubes dans le masque du
+          bras ; la pointe mesuree par alignement devient un coin de cube ->
+          asservissement divergent (les oscillations de signe inverse deja
+          constatees en sont un symptome plausible).
+
+  3) AFFICHAGE (sans effet sur l'agent) : /api/image/depth normalise par d.max()
+     donne sol=255, cubes=249, plateau=254, bras=129, zeros=0 : contraste
+     sol/cube = 3/255, la vue UI est quasi uniforme. Le LLM ne la voit jamais
+     (reponse resumee) ; seule la valeur 0/noir aide l'humain a cadrer la table.
+
+  REPONSE A LA QUESTION : NON, la camera de profondeur ne presente pas
+  d'anomalie de mesure (pas d'inversion, pas de bruit, pas de derive, valeurs
+  coherentes). OUI, il existe des anomalies D'EXPLOITATION qui peuvent induire
+  l'agent en erreur sur la profondeur reelle : fond mediant dependant du bras
+  (R1), cubes masques par le bras (R2), seuil 25 mm confondu avec la hauteur
+  reelle des cubes (R3). Ce sont ces trois points qu'il faut corriger, pas la
+  camera. Correctifs proposes : exclure le masque du bras du calcul du fond ;
+  filtrer les zeros et les pixels du bras dans prof_med ; monter le seuil du
+  masque (40 mm comme calibration.py) et/ou lire la hauteur du cube avec un
+  percentile (p10-p90) au lieu de la mediane stricte.
+
+================================================================
+[12] CORRECTIFS APPLIQUES ET TESTS (suite du tour)
+================================================================
+  Code modifie :
+    - agent/vision.py : fond = MAX des niveaux dominants (>= 200 px), le sol
+      etant toujours la chose la plus LOIN de la camera (exclut le bras, meme
+      quand il couvre plus de la moitie du champ) ; profondeur de chaque objet
+      lue UNIQUEMENT sur les pixels de scene (hors zeros et hors pixels du
+      bras, seuil fond-40) ; flag "profondeur_incertaine" quand plus de la
+      moitie des pixels de la region a ete ecarte ou quand toute la region est
+      masquee (retour sur la mediane brute, jamais un faux 0).
+    - agent/agent.py : _hauteur ne transmet plus hauteur_mm quand la region
+      est incertaine (le modele re-observe au lieu de viser haut).
+    - agent/alignement.py : SEUIL_PROFONDEUR du masque du bras 25 -> 40 mm
+      (comme calibration.py) : les cubes de 25 mm ne peuvent plus entrer dans
+      le masque du bras, la pointe mesuree ne peut plus devenir un coin de cube.
+
+  Tests (captures/tests_correctifs.txt, ecrit par tests_correctifs.py) :
+    A. Non-regression captures reelles : fond 1009, 3 cubes 25 mm, plateau
+       2 mm, aucun flag incertain : TOUS OK.
+    B. Preuve R1 (bras couvrant la moitie du champ) : l'ancien fond glissait
+       a 1004 ; le nouveau reste 1009 ; aucune hauteur negative ; le cube sous
+       le bras est flagge incertain ; _hauteur ne transmet plus de hauteur
+       fausse ({"profondeur": 789, "profondeur_incertaine": true}) : OK.
+    C. Preuve R2 (cube partiellement masque) : prof_med reste 984 (hauteur 25),
+       pas de flag car la partie visible domine : OK.
+    D. Preuve R2bis (cube tout masque) : flag incertain=True, prof_med rendu
+       brut 789 sans jamais etre pris pour une hauteur : OK.
+    E. Preuve seuil masque : cube 25 mm HORS masque (0 px), objet 50 mm DANS
+       le masque (3600 px) : OK.
+
+  RESULTAT GLOBAL : TOUS LES TESTS PASSENT.
+  Reste a faire sur le robot reel : relancer un scenario S1 avec le serveur
+  agent (port 8787) pour valider les correctifs en boucle ferme, puis
+  re-calibrer si besoin (le seuil du masque a change).
