@@ -1,10 +1,24 @@
 {
-  "nom": "Nom du projet",
-  "pitch": "Une phrase qui dit ce que fait le projet.",
-  "description": "Premier paragraphe : le problème que vous résolvez.\n\nDeuxième paragraphe : comment ça marche, et ce que vous avez construit en trois jours.",
+  "nom": "ArmPilot",
+  "pitch": "Pilotez un bras robotique simulé en français et suivez ses gestes en direct depuis deux caméras.",
+  "description": "« Dépose le cube bleu sur le plateau bleu. » Cette consigne paraît simple, mais sa réalisation demande de reconnaître les objets, de les situer dans l’espace et de placer la pince avec précision. ArmPilot permet de confier cette tâche à un bras SO101F simulé sans avoir à programmer chaque mouvement.\n\nEn trois jours, notre équipe a relié Mistral Small 4, hébergé sur Oreus, à la simulation PAIPER. Le modèle choisit les actions à partir de la consigne et des observations. Notre système de vision utilise la couleur et la profondeur pour localiser les objets et corriger la visée de la pince. Dans le navigateur, deux caméras et un journal permettent de suivre les décisions de l’agent et de vérifier le résultat.",
   "ecoles": ["École Ri7", "Simplon"],
-  "stack": ["HTML", "JavaScript"],
-  "demo": "",
+  "stack": [
+    "Python",
+    "FastAPI",
+    "Mistral Small 4",
+    "Oreus",
+    "NumPy",
+    "SciPy",
+    "Pillow",
+    "HTTPX",
+    "HTML",
+    "CSS",
+    "JavaScript",
+    "PAIPER",
+    "iQANTO"
+  ],
+  "demo": "https://code4sud.github.io/2026-12-equipe-03/",
   "video": "",
   "captures": []
 }

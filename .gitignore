@@ -8,3 +8,13 @@ __pycache__/
 
 # Jay (empreinte locale)
 Jay/
+
+# Traces locales de diagnostic et essais du scénario S1
+/_probe.txt
+/git_status.txt
+/s1_*_out.txt
+/s1_final_lecture.txt
+/s1_snapshot*.txt
+/taille_log.txt
+/test_s1_out.txt
+/w.txt

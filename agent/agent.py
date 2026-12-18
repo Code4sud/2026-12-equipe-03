@@ -7,13 +7,12 @@ jury puisse suivre ce que l'agent voit, fait et pourquoi.
 from __future__ import annotations
 
 import json
-import re
 import os
+import re
 import time
 from typing import Any
 
 import httpx
-import numpy as np
 
 from agent import alignement, calibration, vision
 from agent.sandbox import Sandbox, SandboxError
@@ -888,7 +887,7 @@ class Agent:
         par une action JSON (grasp, place, verify, ask, done, impossible).
         """
         if not LLM_API_KEY:
-            raise RuntimeError("LLM_API_KEY manquante : copie .env.example en .env et renseigne ta clé.")
+            raise RuntimeError("Renseigne LLM_API_KEY dans le fichier .env à la racine du projet.")
         r = httpx.post(
             LLM_BASE_URL.rstrip("/") + "/chat/completions",
             headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
