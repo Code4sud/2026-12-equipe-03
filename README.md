@@ -100,9 +100,9 @@ $env:SANDBOX_URL = "<URL_de_base_du_simulateur>"
 
 ## Équipe 03
 
-| Membre | École |
-| --- | --- |
-| Adrien COLAS | École Ri7 |
-| Sylvain MEUNIER | École Ri7 |
-| Yannis MOUTIEZ | Simplon |
-| Filip RIZOV | Simplon |
+| Membre | École | GitHub |
+| --- | --- | --- |
+| Adrien COLAS | École Ri7 | [@ColasAdrienPro](https://github.com/ColasAdrienPro) |
+| Sylvain MEUNIER | École Ri7 | [@SylMeu13](https://github.com/SylMeu13) |
+| Yannis MOUTIEZ | Simplon | [@Maindargent](https://github.com/Maindargent) |
+| Filip RIZOV | Simplon | [@frizov](https://github.com/frizov) |
