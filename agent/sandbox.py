@@ -156,16 +156,42 @@ class Sandbox:
 
     # ---------- attente ----------
 
-    def wait_idle(self, max_seconds: float = 25.0, poll: float = 0.3) -> dict:
-        """Attend que le bras ne bouge plus et rend l'etat 'move' final."""
+    def wait_idle(self, max_seconds: float = 25.0, poll: float = 0.3,
+                  attendre_pince: bool = True) -> dict:
+        """Attend que le bras ET la pince ne bougent plus, rend l'état 'move' final.
+
+        attendre_pince : surveille aussi gripper_executing et la stabilité de
+        l'angle de la pince (elle se referme plus lentement que le bras ; une
+        capture prise pendant sa fermeture donnerait un verdict faux).
+        """
         t0 = time.time()
         while time.time() - t0 < max_seconds:
             try:
-                st = self.state()["move"]["data"]
+                st = self.state()
             except SandboxError:
                 time.sleep(poll)
                 continue
-            if not st.get("moving") and not st.get("planning") and not st.get("executing"):
-                return st
+            move = st["move"]["data"]
+            immobile = not (move.get("moving") or move.get("planning")
+                            or move.get("executing")
+                            or move.get("manipulator_executing")
+                            or move.get("gripper_executing"))
+            if immobile:
+                if not attendre_pince:
+                    return move
+                try:
+                    g1 = st["joints"]["data"].get("gripper")
+                except Exception:  # noqa: BLE001
+                    g1 = None
+                if g1 is None:
+                    return move
+                time.sleep(poll)
+                try:
+                    g2 = self.joints().get("gripper")
+                except SandboxError:
+                    g2 = None
+                if g2 is not None and abs(g2 - g1) < 0.5:
+                    return move
+                continue
             time.sleep(poll)
         return self.state()["move"]["data"]

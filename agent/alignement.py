@@ -108,19 +108,19 @@ class ServoVisuel:
     def etalonner(self, x0: float = 0.20, y0: float = 0.0, z: float = 0.10, pas: float = 0.035):
         """Mesure le jacobien local : de combien la pince bouge dans l'image quand le bras bouge de 3,5 cm."""
         self._deplacer(x0, y0, z)
-        time.sleep(0.35)
+        self.sandbox.wait_idle()
         p0 = self.reference.pointe(self.sandbox)
         if p0 is None:
             raise RuntimeError("pince non visible pour étalonner le jacobien")
 
         self._deplacer(x0 + pas, y0, z)
-        time.sleep(0.35)
+        self.sandbox.wait_idle()
         p1 = self.reference.pointe(self.sandbox)
         self._deplacer(x0, y0, z)
         time.sleep(0.3)
 
         self._deplacer(x0, y0 + pas, z)
-        time.sleep(0.35)
+        self.sandbox.wait_idle()
         p2 = self.reference.pointe(self.sandbox)
         self._deplacer(x0, y0, z)
         time.sleep(0.3)
@@ -152,7 +152,7 @@ class ServoVisuel:
             self.etalonner(z=z)
         x, y = float(depart[0]), float(depart[1])
         self._deplacer(x, y, z)
-        time.sleep(0.3)
+        self.sandbox.wait_idle()
 
         dernier = None
         for i in range(iterations):
@@ -179,7 +179,7 @@ class ServoVisuel:
                 x, y = x - float(delta[0]) / 2, y - float(delta[1]) / 2
                 if not self._deplacer(x, y, z, essais=1):
                     break
-            time.sleep(0.25)
+            self.sandbox.wait_idle()
         return False, dernier, (x, y)
 
     def corriger_en_place(self, cible_px, z: float, tol_px: float = 7.0, iterations: int = 2, pas_max: float = 0.02):
@@ -203,7 +203,7 @@ class ServoVisuel:
                 delta = delta * (pas_max / norme)
             x, y = x + float(delta[0]), y + float(delta[1])
             self.sandbox.move_pose(x, y, z)
-            time.sleep(0.25)
+            self.sandbox.wait_idle()
         pince = self.reference.pointe(self.sandbox)
         if pince is None:
             return False, None

@@ -195,6 +195,7 @@ Si les données nécessaires sont insuffisantes, indique-le explicitement et ne 
 - {"action": "api", "method": "POST", "path": "/move/gripper", "body": {"gripper": 90}} : pince (0 = fermée, ~95 = ouverte).
 - {"action": "api", "method": "POST", "path": "/move/stop"} : arrêt immédiat.
 - {"action": "api", "method": "POST", "path": "/sandbox/scenario/S1", "body": {}} : charge un scénario (S1 à S9).
+- {"action": "observe", "narration": "..."} : demande une NOUVELLE observation de la scène (les caméras reprennent une photo bras immobile ; la réponse contient cubes, plateaux et positions réelles). À utiliser quand tu ne connais pas la scène, qu'elle a peut-être changé, ou AVANT de démarrer une série de mouvements. La réponse brute te revient comme une réponse API.
 - {"action": "ask", "question": "..."} : question à l'utilisateur (consigne ambiguë).
 - {"action": "done", "explanation": "..."} : mission terminée.
 - {"action": "impossible", "explanation": "..."} : impossible, explique pourquoi.
@@ -294,6 +295,8 @@ class Agent:
         self.derniere_scene: dict[str, Any] | None = None
         self.tenu: str | None = None
         self.calibration = calibration.charger() if os.path.exists(calibration.FICHIER) else None
+        self.derniere_reference = None      # photo bras garé (servo + détection de masque)
+        self.reference_complete_faite = False
 
     # ---------- journal ----------
 
@@ -375,11 +378,25 @@ class Agent:
         hauteur_mm = round(float(fond) - float(prof), 1)
         return {"profondeur": prof, "hauteur_mm": hauteur_mm}
 
-    def scene(self, garer: bool = True) -> dict[str, Any]:
-        """Observation de la scène : segmentation locale sur la vue du dessus."""
-        if garer:
+    def scene(self, gare: bool = True) -> dict[str, Any]:
+        """Observation de la scène : segmentation locale sur la vue du dessus.
+
+        gare=True : le bras est renvoyé en pose de repos AVANT la photo
+        (observation COMPLÈTE : rien n'est masqué). Une seule fois par
+        conversation, elle sert aussi de référence au servo visuel.
+
+        gare=False : photo sur place, le bras ne bouge pas (observation RAPIDE).
+        Le masque du servo (pose de référence) permet de savoir si le bras
+        recouvre la scène : dans ce cas la réponse porte "bras_masque" et
+        l'agent peut demander un dégarage (garer le bras puis re-observer).
+        """
+        if gare:
             self.garer()
-            time.sleep(0.4)
+            self.sandbox.wait_idle()
+        else:
+            # sur place : on attend juste que le bras soit immobile
+            self.sandbox.wait_idle()
+
         rgb = self.sandbox.top_rgb()
         prof = self.sandbox.top_depth()
         brutes = vision.segmenter(rgb, prof)
@@ -420,6 +437,15 @@ class Agent:
         for i, p in enumerate(plateaux, 1):
             p["id"] = f"P{i}"
         scene = {"cubes": cubes, "plateaux": plateaux, "largeur_image": int(rgb.shape[1])}
+        # Le bras recouvre-t-il la scène ? Comparaison avec la photo de
+        # référence prise bras garé : un grand écart de pixels = bras devant.
+        if self.derniere_reference is not None:
+            try:
+                masque = self.derniere_reference.masque_bras(rgb, prof)
+                scene["bras_masque"] = bool(masque.sum() > 8000)
+                scene["masque_px"] = int(masque.sum())
+            except Exception:  # noqa: BLE001
+                pass
         self.derniere_scene = scene
         return scene
 
@@ -528,7 +554,9 @@ class Agent:
             return None, False
 
         self._pincer(PINCE_FERMEE)
+        self.sandbox.wait_idle()
         time.sleep(0.8)
+        self.sandbox.wait_idle()
         angle = self._angle_pince()
         self.note(
             "verification",
@@ -551,12 +579,23 @@ class Agent:
         return r
 
     def _reference(self):
-        """Photographie la scène bras garé : sert de fond pour isoler la pince."""
+        """Photo de référence bras garé, prise UNE fois puis réutilisée.
+
+        Sert de fond pour isoler la pince (servo, pointe) et pour détecter
+        si le bras masque la scène lors des observations rapides. Prise à la
+        première observation complète ; les suivantes ne déplacent plus le
+        bras pour la reconstruire.
+        """
+        if self.derniere_reference is not None:
+            return self.derniere_reference, self.derniere_reference.rgb
         self.garer()
-        time.sleep(0.5)
+        self.sandbox.wait_idle()
+
         rgb = self.sandbox.top_rgb()
         prof = self.sandbox.top_depth()
-        return alignement.SceneDeReference.depuis_images(rgb, prof), rgb
+        ref = alignement.SceneDeReference.depuis_images(rgb, prof)
+        self.derniere_reference = ref
+        return ref, rgb
 
     def _servo(self, reference) -> alignement.ServoVisuel:
         """Asservissement visuel : le modèle pixels -> mètres est mesuré à l'exécution."""
@@ -923,25 +962,26 @@ class Agent:
         """
         self.note("utilisateur", consigne)
         narrations: list[str] = []
-        # Observation de la scène : le modèle doit SAVOIR où sont les objets
-        # avant d'agir (cubes, plateaux, positions en mètres). Sans ça, il ne
-        # peut pas intra-repérer les cibles et refuse à juste titre de bouger.
-        scene = self._observation()
+        # PAS d'observation automatique : l'agent demande lui-même la scène via
+        # l'action "observe" quand il en a besoin (scène inconnue, changement,
+        # ou avant une série de mouvements). Le premier message ne porte que la
+        # consigne.
         self.messages.append({
             "role": "user",
             "content": (
                 "Consigne de l'utilisateur : " + consigne
-                + "\n\nObservation de la scène (caméra du dessus, données réelles) :\n"
-                + json.dumps(scene, ensure_ascii=False)
-                + "\n\nLa scène ci-dessus est COMPLÈTE et À JOUR : ne cherche pas à la recharger "
-                "depuis une API externe (tous les endpoints /state/scene, /scene, /api/scene "
-                "n'existent pas). Les cubes (positions x,y en mètres), les plateaux (positions x,y) "
-                "et les obstacles sont déjà tous listés ici, utilise ces valeurs directement pour "
-                "piloter /move/pose/manipulator et /move/gripper.\n\n"
+                + "\n\nTu ne connais PAS encore la scène : si la consigne suppose "
+                "des objets ou des positions, demande d'abord une observation "
+                "(action \"observe\") avant de décider quoi que ce soit, et "
+                "re-observe avant toute série de mouvements. Les réponses "
+                "d'observation contiennent les cubes, plateaux et positions "
+                "réelles en mètres ; utilise ces valeurs directement pour piloter "
+                "/move/pose/manipulator et /move/gripper.\n\n"
                 "Réponds avec une seule action JSON par tour : "
                 "{\"action\": \"api\", \"method\": \"GET\"|\"POST\", \"path\": \"...\", \"body\": {...}, "
                 "\"narration\": \"phrases en français\"} "
                 "pour appeler l'API de la sandbox, ou "
+                "{\"action\": \"observe\", \"narration\": \"...\"} pour une nouvelle observation de la scène, ou "
                 "{\"action\": \"ask\", \"question\": \"...\", \"narration\": \"...\"} pour une question, ou "
                 "{\"action\": \"done\", \"explanation\": \"...\", \"narration\": \"...\"} quand c'est fini, ou "
                 "{\"action\": \"impossible\", \"explanation\": \"...\", \"narration\": \"...\"} si c'est impossible."
@@ -1011,6 +1051,41 @@ class Agent:
                 narrations.append(narration)
                 self.note("reponse", narration)
 
+            if nom == "observe":
+                # L'agent demande explicitement une nouvelle scène.
+                # PREMIERE fois : observation COMPLETE, bras dégage (référence
+                # pour le servo et le masque). Ensuite : rapide, sur place.
+                # Si le bras recouvre la scène (bras_masque) ou que rien n'est
+                # vu, on dégage une fois puis on re-photographie sur place.
+                try:
+                    complete = not self.reference_complete_faite
+                    sc = self.scene(gare=complete)
+                    if complete:
+                        self._reference()
+                        self.reference_complete_faite = True
+                    self._noter_pose("observe")
+                    if not sc.get("bras_masque") and (sc.get("cubes") or sc.get("plateaux")):
+                        res = {"action": "observe", "mode": "complete" if complete else "rapide", "scene": sc}
+                    else:
+                        # objectif masqué ou scène vide : dégarer, re-photographier
+                        sc2 = self.scene(gare=True)
+                        self._noter_pose("observe degage")
+                        res = {"action": "observe", "mode": "degage",
+                               "scene": sc2,
+                               "note": "le bras masquait la vue du dessus : il a été déplacé pour dégager la caméra"}
+                except Exception as e:  # noqa: BLE001
+                    res = {"action": "observe", "ok": False,
+                           "erreur": f"{type(e).__name__}: {e}"}
+                self.messages.append({
+                    "role": "user",
+                    "content": (
+                        "Réponse de l'observation (caméras du dessus, bras immobile) :\n"
+                        + json.dumps(res, ensure_ascii=False)
+                        + "\n\nQuelle est l'action JSON suivante ?"
+                    ),
+                })
+                continue
+
             if nom == "api":
                 res = self._appel_api_direct(action)
             else:
@@ -1058,7 +1133,7 @@ class Agent:
         det_plateaux = ", ".join(f"un plateau {p['couleur']}" for p in plateaux) or "aucun plateau"
         return (f"{debut} Scène constatée : {det_cubes} ; {det_plateaux}.")
 
-    def _verifier_prise(self) -> dict:
+    def _verifier_prise(self, collision: bool | None = None) -> dict:
         """Vérifie la prise en croisant l'angle de la pince ET la caméra de pince.
 
         L'angle seul ment : une pince bloquée à quelques degrés peut tenir le
@@ -1067,6 +1142,9 @@ class Agent:
         colorée au centre de la vue, une pince vide n'y montre que du métal et
         du fond, en gris. Le verdict impose les deux indices, jamais l'un seul.
         """
+        # Bras et pince doivent etre immobiles avant la capture : un mouvement
+        # en cours rendrait le verdict faux (angle incomplet, image deplacee).
+        self.sandbox.wait_idle()
         angle = self._angle_pince()
         ferme = angle is not None and angle > 3.0
         texte_angle = "%.1f°" % angle if angle is not None else "non mesurable"
@@ -1078,20 +1156,31 @@ class Agent:
         except Exception as e:  # noqa: BLE001
             visuel["erreur"] = "caméra de pince indisponible (" + type(e).__name__ + ")"
 
+        # La pince bloquee sur un obstacle (angle > seuil) est aussi l'indice
+        # de collision remonte par la simulation pendant la fermeture : on le
+        # recroise avec la camera pour ne pas proclamer une prise vide si la
+        # camera est simplement muette.
         if visuel.get("present"):
             res = {
                 "prise": "CUBE SAISI",
                 "verdict": ("un cube " + str(visuel["couleur"]) + " est vu coincé entre les deux branches "
-                            "de la pince" + (", pince bloquée à " + texte_angle if ferme else "")),
+                            "de la pince" + (", pince bloquée à " + texte_angle if ferme else "")
+                            + (" (collision confirmée par la simulation)" if collision else "")),
                 "couleur_vue": visuel["couleur"],
+                "collision": bool(collision),
+                "detail_camera": visuel.get("detail"),
             }
         elif visuel.get("erreur"):
             # caméra indisponible : on retombe sur l'angle seul, en le signalant
             if ferme:
                 res = {
                     "prise": "PRISE DOUTEUSE",
-                    "verdict": ("pince bloquée à " + texte_angle + " mais caméra de pince indisponible : "
-                                "regarde la caméra du dessus avant de transporter"),
+                    "verdict": ("pince bloquée à " + texte_angle
+                                + (" en collision avec un obstacle, " if collision else " mais ")
+                                + ("caméra de pince indisponible : " if visuel.get("erreur")
+                                   else "la caméra de pince ne voit rien au centre : ")
+                                + "regarde la caméra du dessus avant de transporter"),
+                    "collision": bool(collision),
                 }
             else:
                 res = {"prise": "PRISE VIDE",
@@ -1099,8 +1188,12 @@ class Agent:
         else:
             res = {
                 "prise": "PRISE VIDE",
-                "verdict": ("la caméra de pince ne voit AUCUN cube entre les mors (pince " + texte_angle + ") : "
-                            "ce que tu crois tenir n'est pas un cube, reprends la saisie"),
+                "verdict": ("la caméra de pince ne voit AUCUN cube entre les mors (pince " + texte_angle
+                            + (", collision signalée par la simulation mais rien au centre : "
+                               "peut-être tenu par le coin, re-vérifie" if collision
+                               else ") : ce que tu crois tenir n'est pas un cube, reprends la saisie")),
+                "collision": bool(collision),
+                "detail_camera": visuel.get("detail"),
             }
         # le verdict est journalisé en français : le fil en direct le montre
         self.note("verification", str(res["verdict"]))
@@ -1118,6 +1211,34 @@ class Agent:
                 return self.sandbox_lire(chemin)
             if methode == "POST":
                 resultat = self.sandbox_agir(chemin, corps if isinstance(corps, dict) else None)
+                # Mouvement commandé ? On enrichit la réponse : re-observation
+                # RAPIDE de la scène (sur place, le bras ne bouge pas) + pose
+                # réelle, pour que le modèle vérifie qu'il est où il pensait.
+                chemin_bas = chemin.rstrip("/").lower()
+                est_mouvement = ("/move/" in chemin_bas
+                                 or chemin_bas.startswith("/sandbox/scenario"))
+                if est_mouvement and isinstance(resultat, dict):
+                    try:
+                        self.sandbox.wait_idle()
+                        observ = self.scene(gare=False)
+                        pose = self._pose_reelle()
+                        verification = {"pose_reelle": pose,
+                                        "scene": observ,
+                                        "bras_masque": observ.get("bras_masque")}
+                        cible = corps if isinstance(corps, dict) else None
+                        if cible and pose and all(k in cible for k in ("x", "y")):
+                            dx = round(float(cible["x"]) - float(pose[0]), 3)
+                            dy = round(float(cible["y"]) - float(pose[1]), 3)
+                            verification["ecart_mm"] = round((dx ** 2 + dy ** 2) ** 0.5 * 1000, 1)
+                            verification["ecart_xy_mm"] = {"dx": dx, "dy": dy}
+                        if isinstance(cible, dict) and "gripper" in cible:
+                            verification["gripper_commande"] = cible.get("gripper")
+                        resultat["verification_mouvement"] = verification
+                        self.note("verification",
+                                  f"après {chemin} : pose ({pose[0]:.3f}, {pose[1]:.3f}, {pose[2]:.3f})"
+                                  + (f", écart {verification['ecart_mm']:.0f} mm de la cible" if "ecart_mm" in verification else ""))
+                    except Exception as e:  # noqa: BLE001
+                        resultat["verification_mouvement"] = {"ok": False, "erreur": f"{type(e).__name__}: {e}"}
                 # Après une FERMETURE de pince, on mesure l'angle réel : le modèle
                 # reçoit un verdict explicite (« PRISE VIDE » / « CUBE SAISI ») et
                 # ne se croit plus porteur d'un cube qu'il n'a pas.
@@ -1127,10 +1248,13 @@ class Agent:
                     # la fermeture vient d'être COMMANDÉE : la pince met du temps
                     # à se refermer physiquement. On attend avant de mesurer,
                     # sinon l'angle relevé est encore celui de la position ouverte.
+                    self.sandbox.wait_idle()
                     time.sleep(1.2)
                     try:
+                        angle_final = self._angle_pince()
+                        collision = bool(angle_final is not None and angle_final > 3.0)
                         if isinstance(resultat, dict):
-                            resultat.update(self._verifier_prise())
+                            resultat.update(self._verifier_prise(collision=collision))
                     except Exception:  # noqa: BLE001
                         pass
                 return resultat
@@ -1140,7 +1264,7 @@ class Agent:
             return {"ok": False, "erreur": str(e)}
 
 
-ACTIONS = {"api", "ask", "done", "impossible"}
+ACTIONS = {"api", "observe", "ask", "done", "impossible"}
 
 
 def extraire_commande(texte: str) -> dict | None:

@@ -236,46 +236,96 @@ def _nom_couleur_pince(rgb_moyen) -> str:
     return "rose"
 
 
-def cube_dans_pince(rgb, zone: float = 0.5) -> dict:
+def cube_dans_pince(rgb, zone: float = 0.35) -> dict:
     """Détecte un cube coincé entre les branches de la pince (caméra de pince).
 
     La caméra de pince regarde entre les deux mors : un cube saisi apparaît au
     CENTRE de la vue, vivement coloré, alors qu'une pince vide ne montre que le
-    métal des branches et le fond, en gris. On analyse donc uniquement la zone
-    centrale (les branches occupent les côtés) et on cherche des pixels
-    vivement colorés (saturés), jamais un simple dégradé gris.
+    métal des branches et le fond, en gris. Un cube posé juste en dessous ou
+    derrière la pince se voit AU FOND de l'image : petit, en bord de zone. On
+    durcit donc le test contre ces faux positifs :
+      - zone centrale réduite ;
+      - UN SEUL amas connexe dominant (pas des pixels dispersés) ;
+      - teinte de l'amas homogène et non grise ;
+      - l'amas doit occuper le centre (pas coller aux bords de la zone).
 
     Rend {"present": bool, "couleur": str|None, "pixels": int, "fraction": float,
-    "erreur": str|None}.
+    "erreur": str|None, "detail": str|None}.
     """
     import numpy as np
+
+    def echec(detail, n=0, fraction=0.0):
+        return {"present": False, "couleur": None, "pixels": n,
+                "fraction": round(fraction, 4), "erreur": None, "detail": detail}
 
     a = np.asarray(rgb)
     if a.ndim != 3 or a.shape[2] < 3:
         return {"present": False, "couleur": None, "pixels": 0, "fraction": 0.0,
-                "erreur": "image illisible"}
+                "erreur": "image illisible", "detail": None}
     h_img, w_img = a.shape[:2]
     marge_u = int(w_img * (1.0 - zone) / 2.0)
     marge_v = int(h_img * (1.0 - zone) / 2.0)
     centre = a[marge_v:h_img - marge_v, marge_u:w_img - marge_u]
     if centre.size == 0:
-        return {"present": False, "couleur": None, "pixels": 0, "fraction": 0.0,
-                "erreur": None}
+        return echec("zone centrale vide")
 
     f = centre.astype(np.float32) / 255.0
     mx = f.max(axis=2)
     mn = f.min(axis=2)
     sat = np.where(mx > 1e-6, (mx - mn) / np.maximum(mx, 1e-6), 0.0)
-    vifs = (sat > 0.30) & (mx > 0.30)
+    vifs = (sat > 0.35) & (mx > 0.30)
     n = int(vifs.sum())
     total = float(centre.shape[0] * centre.shape[1])
     fraction = n / max(total, 1.0)
-    if n < 40 or fraction < 0.015:
-        # quelques pixels isolés ne prouvent rien : c'est un reflet ou du bruit
-        return {"present": False, "couleur": None, "pixels": n,
-                "fraction": round(fraction, 4), "erreur": None}
+    if n < 60 or fraction < 0.03:
+        return echec("trop peu de pixels satures (reflet ou bruit)", n, fraction)
 
-    px = centre[vifs].reshape(-1, centre.shape[2])[:, :3]
+    # UN SEUL amas dominant, pas des pixels dispersés au fond de la vue.
+    labels, nb = ndimage.label(vifs)
+    if nb == 0:
+        return echec("amas illisible", n, fraction)
+    tailles = ndimage.sum(vifs, labels, range(1, nb + 1))
+    plus_gros = int(np.argmax(tailles)) + 1
+    amas = labels == plus_gros
+    n_amas = int(amas.sum())
+    if n_amas < max(60, int(n * 0.6)):
+        # les pixels vifs sont dispersés en plusieurs taches : pas un cube tenu
+        return echec(f"{nb} taches colorees dispersees (cube lointain, pas tenu)",
+                     n_amas, n_amas / total)
+
+    # L'amas doit être au centre de la zone, pas collé aux bords (un cube posé
+    # derrière la pince affleure le bord inférieur de la zone centrale).
+    ys_a, xs_a = np.nonzero(amas)
+    h_a, w_a = amas.shape
+    u_c, v_c = float(xs_a.mean()), float(ys_a.mean())
+    marge_bord = 0.12
+    hors_centre = (u_c < w_a * marge_bord or u_c > w_a * (1 - marge_bord)
+                   or v_c < h_a * marge_bord or v_c > h_a * (1 - marge_bord))
+    if hors_centre:
+        return echec(f"amas en bord de vue ({u_c:.0f},{v_c:.0f}) : cube sous ou derriere la pince",
+                     n_amas, n_amas / total)
+
+    # Teinte homogène et non grise : un cube tenu est d'une couleur franche.
+    px = centre[amas].reshape(-1, centre.shape[2])[:, :3].astype(np.float32)
     rgb_moyen = px.mean(axis=0)
+    import colorsys
+    r, g, b = [float(c) / 255.0 for c in rgb_moyen]
+    h_moy, s_moy, v_moy = colorsys.rgb_to_hsv(r, g, b)
+    if s_moy < 0.25 or v_moy < 0.25:
+        return echec("amas trop gris/metal : pas un cube", n_amas, n_amas / total)
+    # variance de teinte : un mélange de plusieurs couleurs n'est pas un cube
+    teintes = []
+    for ligne in px[:: max(1, len(px) // 400)]:
+        hh, ss, vv = colorsys.rgb_to_hsv(float(ligne[0]) / 255.0,
+                                         float(ligne[1]) / 255.0,
+                                         float(ligne[2]) / 255.0)
+        if ss > 0.25 and vv > 0.25:
+            teintes.append(hh * 360)
+    if len(teintes) >= 20:
+        ecart = float(np.std([((t + 180) % 360 - 180) for t in teintes]))
+        if ecart > 25.0:
+            return echec(f"teintes melangees (ecart-type {ecart:.0f} deg)", n_amas, n_amas / total)
+
     return {"present": True, "couleur": _nom_couleur_pince(rgb_moyen),
-            "pixels": n, "fraction": round(fraction, 4), "erreur": None}
+            "pixels": n_amas, "fraction": round(n_amas / total, 4),
+            "erreur": None, "detail": f"amas centre ({u_c:.0f},{v_c:.0f}), {n_amas} px"}
